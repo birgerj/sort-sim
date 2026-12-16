@@ -188,7 +188,7 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   pixel ratio 1, `LOD_SCALE` 0.6, outlines on single meshes to 55 m), `normal`
   (1.5, LOD 1, outlines to 90 m), `high` (2, LOD 1.4, outlines everywhere,
   GTAO, sun shadows from `keyLight` in a ±40 m box that follows the camera, an
-  additive mirror floor at night). An old `ultra` (setting or link) reads as
+  additive mirror floor at night, a planar reflection in the floor's coat in Day). An old `ultra` (setting or link) reads as
   `high`. The ink pass scales its line width with the pixel ratio. Shadow
   casting is set once in `setupShadows()`: standard-material meshes, except
   single parts under 12 cm (they only receive).
@@ -371,7 +371,8 @@ the simulation:
   behind on Bezier curves through the cell edges (`RobotFloor.updateRobots`),
   so they drive continuously and round corners; they only ease when starting
   or stopping.
-- `Reflector` renders the scene again: it exists only at night on high.
+- `Reflector` renders the scene again: it exists only on high, at night (the additive mirror floor)
+  and in Day (the floor coat's mirror, `buildDayMirror`, once a frame, for the main camera only).
 - Above the roof (`updateAboveRoof`): meshes wholly above `HIGH_Y`, instances of fixed instanced meshes (`userData.static`: box batches, roof lights) above it and anything with `userData.hideAbove` are hidden; fog thins and the far plane grows with height. Stops with `free: true` (Top down) skip the in-hall camera clamps.
 - Shader warm-up (`warmUp`) compiles for the composer's buffer and with the look
   already applied; compiling for the screen made every program twice.
