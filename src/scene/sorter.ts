@@ -36,6 +36,7 @@ import { buildHuman, setPeopleLod } from './people';
 import { AoPass, blobTexture, FinishPass, InkPass, SceneRenderPass, TOON, toonify } from './post';
 import { StackLights } from './stackLights';
 import { AO, aoOptions, bakeGroundAo, groundAo } from './groundAo';
+import { dustMotes, FLOOR_FX, floorFinish, HallProbe, hallLight, HAZE, PROBE, WetMap } from './realLight';
 import { BEVEL, bevel, bevelOptions, CAGE_TRACKS, dayEnvironment, FLOOR_TILE_M, grime, lightShafts, REAL, realFloorMaps, ROBOT_TRACKS, trayWear, wear, wheelTracks, beltWear, litPaper, lightPools, parcelWear } from './realDay';
 import { Life } from './life';
 import { HUMANS, INK_MASK_LAYER } from './people';
@@ -1454,6 +1455,17 @@ export class Sorter implements Scene3D {
   /** The realistic day look ("Day") instead of the flat one ("Minimal"); nights are the same. */
   private real = false;
   private dayEnv: THREE.Texture | null = null;
+  /** The realistic day's light (realLight.ts): the hall's own reflection picture, when it is due again, the floor's wet map, the dust, the floor mirror (high). */
+  private probe: HallProbe | null = null;
+  private hallEnv: THREE.Texture | null = null;
+  private probeDue = 0;
+  private probeWait = 0;
+  private wetMap: WetMap | null = null;
+  private dust: THREE.Points | null = null;
+  private dayMirror: Reflector | null = null;
+  private realFrameNo = 0;
+  /** The floor and what lies on it: left out of the floor's own mirror picture. */
+  private floorLayer: THREE.Object3D[] = [];
   /** Hall surfaces of the flat day look, and their lit counterparts in the realistic one. */
   private flatOnly: THREE.Object3D[] = [];
   private realOnly: THREE.Object3D[] = [];
@@ -1893,6 +1905,128 @@ export class Sorter implements Scene3D {
     return m;
   }
 
+  /**
+   * The realistic day's floor mirror (quality high): a Reflector that draws nothing itself (it
+   * only renders the mirror picture, first thing in the frame) and hands that picture to the
+   * floor, which blends it into its clear coat (`floorFinish`). The plane lies 4 cm up, so the
+   * floor, its markings and contact shadows fall below the mirror's clip plane and stay out of
+   * the picture; the shafts and dust are hidden from it. At most once a frame.
+   */
+  private buildDayMirror(): Reflector {
+    const scale = 0.4;
+    const w = Math.round(this.canvas.width * scale) || 640;
+    const h = Math.round(this.canvas.height * scale) || 360;
+    const m = new Reflector(new THREE.PlaneGeometry(HW, HD), { textureWidth: w, textureHeight: h, clipBias: 0.003 });
+    const mat = m.material as THREE.ShaderMaterial;
+    mat.colorWrite = false;
+    mat.depthWrite = false;
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(HCX, 0.04, HZC);
+    m.updateMatrixWorld();
+    m.userData.noInk = true;
+    m.renderOrder = -10;
+    FLOOR_FX.planar.value = m.getRenderTarget().texture;
+    FLOOR_FX.planarPx.value.set(1 / w, 1 / h);
+    const tm = mat.uniforms.textureMatrix!.value as THREE.Matrix4;
+    const inv = new THREE.Matrix4();
+    const draw = m.onBeforeRender.bind(m);
+    let done = -1;
+    let skip: THREE.Object3D[] | null = null;
+    m.onBeforeRender = (r, sc, cam, geo, mt, grp) => {
+      // (Other passes and the reflection picture of the hall draw the scene again: once is enough.)
+      if (done === this.realFrameNo || cam !== this.camera) return;
+      done = this.realFrameNo;
+      // What is left out of the mirror: the floor itself, and what would hardly show in a blurred
+      // floor reflection but costs a draw call each: people, printed signs and screens (flat
+      // basic planes), see-through and glowing things. (Found once; the hall's objects stay.)
+      skip ??= this.mirrorSkip();
+      const shown = skip.map((o) => o.visible);
+      for (const o of skip) o.visible = false;
+      draw(r, sc, cam, geo, mt, grp);
+      skip.forEach((o, k) => (o.visible = shown[k]!));
+      // The floor looks the picture up from world positions: the mirror's own matrix maps its plane's.
+      FLOOR_FX.planarMat.value.multiplyMatrices(tm, inv.copy(m.matrixWorld).invert());
+    };
+    this.scene.add(m);
+    this.ink.refresh();
+    return m;
+  }
+
+  /** The objects the day's floor mirror leaves out (see buildDayMirror). */
+  private mirrorSkip(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [...this.floorLayer];
+    this.scene.traverse((o) => {
+      if (this.floorLayer.includes(o)) return;
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh || (o as THREE.Points).isPoints) return void out.push(o);
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material)) return;
+      const mat = m.material as THREE.Material;
+      const flatSign = mat instanceof THREE.MeshBasicMaterial && m.geometry instanceof THREE.PlaneGeometry;
+      if (flatSign || mat.transparent || mat.blending === THREE.AdditiveBlending) out.push(o);
+    });
+    return out;
+  }
+
+  /**
+   * Hide what moves or glows (people, parcels, trays, vehicles, the shafts and dust, the floor
+   * mirror) for the hall's reflection picture: frozen in it, they would hang in every reflection
+   * as ghosts. Gives back a function that shows them again.
+   */
+  private probeHide(): () => void {
+    const hidden: THREE.Object3D[] = [];
+    const movers = new Set<THREE.Object3D>(this.movers ?? []);
+    const hide = (o: THREE.Object3D) => {
+      hidden.push(o);
+      o.visible = false;
+    };
+    const walk = (o: THREE.Object3D): void => {
+      if (!o.visible) return;
+      if (this.mobile.has(o) || movers.has(o) || o === this.dayMirror || (o as THREE.Points).isPoints || (o as THREE.SkinnedMesh).isSkinnedMesh) return hide(o);
+      const im = o as THREE.InstancedMesh;
+      if (im.isInstancedMesh && im.instanceMatrix.usage === THREE.DynamicDrawUsage) return hide(o);
+      const mat = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (mat && !Array.isArray(mat) && mat.blending === THREE.AdditiveBlending) return hide(o);
+      for (const c of o.children) walk(c);
+    };
+    walk(this.scene);
+    return () => {
+      for (const o of hidden) o.visible = true;
+    };
+  }
+
+  /** Per frame in the realistic day, after the matrices are up to date and before drawing. */
+  private realFrame(): void {
+    if (!this.real || !this.dayShown) return;
+    this.realFrameNo++;
+    if (this.dust) {
+      const u = (this.dust.material as THREE.ShaderMaterial).uniforms;
+      // The specks drift on the music's bars; their size in pixels follows the screen and the lens.
+      u.uBar!.value = this.mbt / 4;
+      u.uScale!.value = this.renderer.domElement.height / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2));
+    }
+    FLOOR_FX.dry.value = this.life.trailDry();
+    this.wetMap?.update(this.renderer);
+    // The hall's reflection picture: once, a moment after the look is on (the scene has settled
+    // and the movers are known), then again every 30 s (quality normal and up), one face a frame.
+    // Not from above the roof, where parts of the hall are hidden.
+    if (this.aboveRoof) return;
+    this.probe ??= new HallProbe(this.renderer, new THREE.Vector3(HCX, 5, HZC), new THREE.Vector3(WX, 0, NZ), new THREE.Vector3(EX, HH, HZ));
+    let env: THREE.Texture | null = null;
+    if (!this.hallEnv) {
+      // (Counted in frames: the first frames after a look change can be slow ones.)
+      if (++this.probeWait > 3) env = this.probe.capture(this.scene, () => this.probeHide());
+    } else if (this.quality !== 'low') {
+      if (this.probe.busy) env = this.probe.step(this.scene, () => this.probeHide());
+      else if (this.time >= this.probeDue) this.probe.begin();
+    }
+    if (env) {
+      this.hallEnv = env;
+      this.scene.environment = env;
+      PROBE.on.value = 1;
+      this.probeDue = this.time + 30;
+    }
+  }
+
   /** Sun shadows (quality high): every solid mesh casts and receives; the shadow box follows the camera. */
   private setupShadows(): void {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -2041,6 +2175,8 @@ export class Sorter implements Scene3D {
     }
     this.ink.focus = this.camera.position.distanceTo(this.look);
     this.batcher.update();
+    // Keeps the Day floor mirror following the camera while paused.
+    this.realFrame();
     this.composer.render(dt);
   }
 
@@ -2195,6 +2331,7 @@ export class Sorter implements Scene3D {
     }
     this.ink.focus = this.camera.position.distanceTo(this.look);
     this.batcher.update();
+    this.realFrame();
     this.composer.render(real);
   }
 
@@ -4708,6 +4845,7 @@ export class Sorter implements Scene3D {
     toonify(m);
     if (bevelOptions.on) bevel(m);
     if (aoOptions.on) groundAo(m);
+    hallLight(m);
     // Safety yellow is the paint that takes the knocks (realistic day only).
     if (day === 0xf2c200) wear(m);
     return m;
@@ -4719,6 +4857,7 @@ export class Sorter implements Scene3D {
       toonify(m);
       if (bevelOptions.on) bevel(m);
       if (aoOptions.on) groundAo(m);
+      hallLight(m);
       // One colour in every look; the realistic day may still re-colour it (REAL_PALETTE).
       const pal = REAL_PALETTE.get(color);
       if (pal) this.plain.push({ m, c: new THREE.Color(color), r: rough, mt: metal, pal: new THREE.Color(pal.c), pr: pal.rough ?? rough, pm: pal.metal ?? metal });
@@ -4967,11 +5106,17 @@ export class Sorter implements Scene3D {
       r.m.roughness = on ? r.realRough : r.rough;
     }
     this.updateShadows();
-    this.scene.environment = show ? (this.real ? this.dayEnv : null) : this.nightEnv;
+    this.scene.environment = show ? (this.real ? this.hallEnv ?? this.dayEnv : null) : this.nightEnv;
+    PROBE.on.value = show && this.real && this.hallEnv ? 1 : 0;
     // Night, high quality: a glossy floor that reflects the lasers, LED strips and lamps.
     const hq = this.quality === 'high';
     if (!show && hq && !this.mirror) this.mirror = this.buildMirror();
     if (this.mirror) this.mirror.visible = !show && hq;
+    // The realistic day, high quality: the floor's coat mirrors the hall (blurred by its roughness).
+    const dayMirror = show && this.real && hq;
+    if (dayMirror && !this.dayMirror) this.dayMirror = this.buildDayMirror();
+    if (this.dayMirror) this.dayMirror.visible = dayMirror;
+    FLOOR_FX.planarOn.value = dayMirror ? 1 : 0;
     // Flat, bright colours for the drawn day; filmic tone mapping for the photo-like day and the club.
     this.renderer.toneMapping = show && !this.real ? THREE.NoToneMapping : THREE.ACESFilmicToneMapping;
     drawBelt(this.beltTex, show, this.real);
@@ -6259,13 +6404,17 @@ export class Sorter implements Scene3D {
       t.repeat.set(HW / FLOOR_TILE_M, HD / FLOOR_TILE_M);
       t.needsUpdate = true;
     }
-    const floorMat = new THREE.MeshStandardMaterial({ color: 0xd8d8d4, map: fm, roughnessMap: fr, roughness: 1, metalness: 0, envMapIntensity: 0.6 });
+    // Sealed concrete: a thin clear coat over the worn slab (worn dull where the floor is rough;
+    // see floorFinish, which also hides the picture's repeat and lays the wet patches).
+    const floorMat = new THREE.MeshPhysicalMaterial({ color: 0xd8d8d4, map: fm, roughnessMap: fr, roughness: 1, metalness: 0, envMapIntensity: 0.6, clearcoat: 0.5, clearcoatRoughness: 0.1 });
     grime(floorMat, 0.22, 9, 'xz');
+    floorFinish(floorMat);
     this.realNormal(floorMat, floorJointNormal(), 0.6);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(HW, HD), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(HCX, 0, HZC);
     add(floor);
+    this.floorLayer.push(floor);
     const cl = dayWall().clone();
     cl.repeat.set(1 / 8, 1 / HH);
     cl.offset.set(0, 0.5);
@@ -6312,20 +6461,47 @@ export class Sorter implements Scene3D {
     add(ceil);
     // The hall's own surfaces take the baked shade too.
     if (aoOptions.on) for (const m of [floorMat, wallMat, westMat, sideMat]) groundAo(m);
-    this.buildWing(floorMat, wallMat, ceilMat, add, westMat);
+    for (const m of [floorMat, wallMat, westMat, sideMat, ceilMat]) hallLight(m);
+    this.buildWing(floorMat, wallMat, ceilMat, (o) => {
+      add(o);
+      if ((o as THREE.Mesh).material === floorMat) this.floorLayer.push(o);
+    }, westMat);
     {
-      const shafts = lightShafts(ROOF_LIGHTS, HH, this.keyLight.position.clone().sub(this.keyLight.target.position));
+      const sun = this.keyLight.position.clone().sub(this.keyLight.target.position);
+      const shafts = lightShafts(ROOF_LIGHTS, HH, sun);
       shafts.userData.hideAbove = true;
       add(shafts);
+      // Dust drifting in the shafts.
+      this.dust = dustMotes(ROOF_LIGHTS, HH, sun);
+      this.dust.userData.hideAbove = true;
+      add(this.dust);
+      this.floorLayer.push(shafts, this.dust);
+    }
+    HAZE.top.value = HH;
+    // Wet floor: the scrubber's trail (drawn into the floor's wet map instead of as a sheen) and a
+    // few puddles that stay, in the aisle along the north docks, where trucks bring rain in.
+    {
+      const pools: [number, number, number, number, number][] = [
+        [98, -33.2, 2.6, 1.3, 0.25],
+        [96.4, -32.4, 1.2, 0.7, -0.4],
+        [71, -33.6, 1.9, 1.0, -0.15],
+        [38, -33.0, 2.2, 1.1, 0.5],
+      ];
+      this.wetMap = new WetMap(WING.x0, WING.z0, EX, HZ, 8, this.life.trailMesh, pools);
+      this.flatOnly.push(this.life.trailMesh);
     }
     // The LED fixtures' light on the floor (they hang every 10 m in four rows; see buildDay).
     const spots: [number, number][] = [];
     for (let x = WX + 10; x <= EX - 10; x += 10) for (const z of [-28, -10, 10, 28]) spots.push([x, z]);
-    add(lightPools(spots, 7, 4.5));
+    const pools = lightPools(spots, 7, 4.5);
+    add(pools);
     // Where the roll cages are pushed, the floor shows it.
-    add(wheelTracks(this.docks.cagePaths().map((pts) => ({ pts })), CAGE_TRACKS));
+    const cageTracks = wheelTracks(this.docks.cagePaths().map((pts) => ({ pts })), CAGE_TRACKS);
+    add(cageTracks);
     // The robots keep to one-way lanes on a grid: the busy lanes show as worn tracks.
-    add(wheelTracks(this.floor.trafficPaths(), ROBOT_TRACKS, 23));
+    const robotTracks = wheelTracks(this.floor.trafficPaths(), ROBOT_TRACKS, 23);
+    add(robotTracks);
+    this.floorLayer.push(pools, cageTracks, robotTracks);
   }
 
   /**

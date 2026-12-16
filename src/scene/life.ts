@@ -365,6 +365,17 @@ export class Life {
     this.trailMat.opacity = 0.6;
   }
 
+  /** The trail's pieces (the realistic day draws them into the floor's wet map instead). */
+  get trailMesh(): THREE.InstancedMesh {
+    return this.trail;
+  }
+
+  /** How far the trail has dried: 0 fresh (or still being laid) … 1 dry or none. */
+  trailDry(): number {
+    if (this.trailDone < 0) return this.trail.count > 0 ? 0 : 1;
+    return Math.min(1, (this.lastBt - this.trailDone) / 40);
+  }
+
   private stopTrail(): void {
     this.drawing = false;
     this.trailDone = this.lastBt;

@@ -86,6 +86,7 @@ Read this before changing code. README.md describes the hall and the controls.
 | `src/scene/roof.ts` | `Roof`: 18 flat skylights (curb, level glass, glazing bars) in two rows at z ±20, one in every other bay between the roof beams; both ceilings have holes for them (`ceilingWithLights`). Above them a sky dome that follows the camera: light blue with drifting flat clouds by day, stars and grey clouds at night (`uDay`). |
 | `src/scene/party.ts` | Night party: DJ booth on the maintenance platform inside the loop's west end (`PLATFORM_X`), laser fans, mirror-ball floor spots, confetti on the drop. |
 | `src/scene/groundAo.ts` | The baked shade round what stands on the floor, in Day (`bakeGroundAo`, `groundAo`). |
+| `src/scene/realLight.ts` | The realistic day's light, all gated by `REAL`: the hall's own reflection picture (`HallProbe`: a cube camera at the hall's centre, 5 m up, with people, parcels, trays, vehicles and glowing things hidden by `Sorter.probeHide`; PMREM'd into `scene.environment`, taken a few frames after Day comes on and again every 30 s one face a frame, once on low), box-projected onto the main hall's box (`PROBE`) with a gain to keep the exposure; specular anti-aliasing (Kaplanyan and Toksvig) and height fog (`HAZE`), both in `hallLight` (on every `std()`/themed material and the hall's surfaces); the floor's finish (`floorFinish`: a `MeshPhysicalMaterial` clear coat, dull where the floor is rough, each 6 m slab a random turn/mirror/choice of the tile's four slabs to hide the repeat, wet patches, the planar mirror on high); the wet map (`WetMap`: the scrubber's trail and fixed puddles drawn as a floor-plan picture, the trail drying from its rim, `Life.trailDry`); dust in the light shafts (`dustMotes`, one `Points` draw, drifting on the music's bars). Wired in `Sorter.buildRealHall` and `Sorter.realFrame`. |
 | `src/scene/realDay.ts` | The realistic day look ("Day"): generated worn-concrete floor (`realFloorMaps`), world-space grime that never tiles (`grime`), a generated daylight environment (`dayEnvironment`), daylight shafts under the roof lights (`lightShafts`, one draw call), wheel marks (`wheelTracks`), paint wear (`wear`, `REAL`). (Its colour finish is `FinishPass.grade` in `post.ts`.) Built in `Sorter.buildRealHall`. |
 | (racks) | `Sorter.buildRacks`: six 42U server racks against the west wall; fronts drawn by `rackFront` (servers with drive bays, switches, patch panels, blanks, empty slots), a pull-out console with the live dash screen, blinking status LEDs in one instanced mesh (`blinkRacks`, only near the camera). |
 | `src/scene/stackLights.ts` | `StackLights`: three-colour signal towers in the hub plan's code (`chuteFill`: off empty, green filling, amber over 60 % or truck in cleardown, red full; disco at night), one on each chute's pillar above its display and one on a post at the end of each dock chute and robot station chute. All towers: two draw calls. Driven by `Sorter.updateTowers`. |
@@ -188,7 +189,7 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   pixel ratio 1, `LOD_SCALE` 0.6, outlines on single meshes to 55 m), `normal`
   (1.5, LOD 1, outlines to 90 m), `high` (2, LOD 1.4, outlines everywhere,
   GTAO, sun shadows from `keyLight` in a ±40 m box that follows the camera, an
-  additive mirror floor at night). An old `ultra` (setting or link) reads as
+  additive mirror floor at night, a planar reflection in the floor's coat in Day). An old `ultra` (setting or link) reads as
   `high`. The ink pass scales its line width with the pixel ratio. Shadow
   casting is set once in `setupShadows()`: standard-material meshes, except
   single parts under 12 cm (they only receive).
@@ -285,6 +286,18 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   edges (`parcelWear`, seeded from its instance colour), dirty roof glass.
   A light vignette and warm/cool finish (`FinishPass.grade`) runs only in
   Day. The Day hall is built the first time Day is chosen.
+  Day's light (`realLight.ts`): metal, trays and the floor reflect a picture of the hall itself
+  (box projected, so reflections sit where the walls are), not a generic room; highlights are
+  widened where the normal changes within a pixel (no sparkle on fine relief); a faint warm haze
+  thickens towards the roof. The floor is sealed concrete with a clear coat; its picture is laid
+  per slab in random turns so it does not repeat. The scrubber's heart is a wet patch in the
+  floor itself (darker, glossy, drying from the edge; the drawn day keeps its flat sheen), and a
+  few puddles stay in the north dock aisle. On quality high the coat also shows a planar
+  reflection (`Sorter.buildDayMirror`: a Reflector at 0.4 × the screen that draws nothing itself,
+  just below the floor's markings so they stay out, without people, signs and see-through
+  things; about 300 more draw calls). Dust motes drift in the daylight shafts. Anything that
+  moves and should not freeze into the hall's reflection picture: give it a contact shadow
+  (`blobUnder`), dynamic instance matrices, or make it skinned or additive.
   Rounded edges: box faces get their edges rounded in the light (`bevel` in `realDay.ts`, on
   `std()` and themed materials, gated by `BEVEL`; radius 10 mm, `?bevel=<millimetres>` for
   another, `?bevel=0` to leave it out): the shading normal leans over near an edge, found from
@@ -375,7 +388,8 @@ the simulation:
   behind on Bezier curves through the cell edges (`RobotFloor.updateRobots`),
   so they drive continuously and round corners; they only ease when starting
   or stopping.
-- `Reflector` renders the scene again: it exists only at night on high.
+- `Reflector` renders the scene again: it exists only on high, at night (the additive mirror floor)
+  and in Day (the floor coat's mirror, `buildDayMirror`, once a frame, for the main camera only).
 - Above the roof (`updateAboveRoof`): meshes wholly above `HIGH_Y`, instances of fixed instanced meshes (`userData.static`: box batches, roof lights) above it and anything with `userData.hideAbove` are hidden; fog thins and the far plane grows with height. Stops with `free: true` (Top down) skip the in-hall camera clamps.
 - Shader warm-up (`warmUp`) compiles for the composer's buffer and with the look
   already applied; compiling for the screen made every program twice.
