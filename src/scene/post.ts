@@ -1,4 +1,4 @@
-// Post-processing for the day look.
+// Post-processing: the outlines of the day look, and the passes that build and finish every frame.
 //
 // InkPass draws the black outlines of the illustration style as a screen
 // effect: the scene is rendered once more with normals (and depth), and an
@@ -7,9 +7,15 @@
 // clean lines on everything, including rounded and animated shapes.
 import * as THREE from 'three';
 import { FullScreenQuad, Pass } from 'three/addons/postprocessing/Pass.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 
-const INK_FRAG = /* glsl */ `
-uniform sampler2D tColor;
+/**
+ * The ink lines over a colour: shared by InkPass's own full-screen pass and FinishPass, which
+ * draws them in its single pass when `InkPass.merged` is set.
+ */
+const INK_PARS = /* glsl */ `
 uniform sampler2D tNormal;
 uniform sampler2D tDepth;
 uniform vec2 uTexel;
@@ -18,18 +24,16 @@ uniform float uFar;
 uniform float uStrength;
 uniform float uFog;
 uniform vec3 uInk;
-varying vec2 vUv;
 
 float linearDepth(vec2 uv) {
   float z = texture2D(tDepth, uv).x * 2.0 - 1.0;
   return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
 }
 
-void main() {
-  vec4 col = texture2D(tColor, vUv);
+vec3 inkOver(vec3 col, vec2 vUv) {
   vec4 nC = texture2D(tNormal, vUv);
   // People are drawn with alpha 2: no lines on them, round them, or through them.
-  if (nC.a > 1.5) { gl_FragColor = col; return; }
+  if (nC.a > 1.5) return col;
   float dC = linearDepth(vUv);
   float edge = 0.0;
   vec2 offs[4];
@@ -52,7 +56,18 @@ void main() {
   // Lines fade into the haze with distance, like the rest of the hall.
   float dist = min(dC, uFar);
   float fade = exp(-uFog * uFog * dist * dist);
-  gl_FragColor = vec4(mix(col.rgb, uInk, edge * uStrength * fade), col.a);
+  return mix(col, uInk, edge * uStrength * fade);
+}
+`;
+
+const INK_FRAG = /* glsl */ `
+uniform sampler2D tColor;
+${INK_PARS}
+varying vec2 vUv;
+
+void main() {
+  vec4 col = texture2D(tColor, vUv);
+  gl_FragColor = vec4(inkOver(col.rgb, vUv), col.a);
 }
 `;
 
@@ -155,6 +170,17 @@ export class InkPass extends Pass {
 
   /** Device pixels per CSS pixel: lines keep about the same width on screen. */
   pixelRatio = 1;
+
+  /**
+   * Only draw the normals and depth; the lines themselves are drawn by the FinishPass that was
+   * given this pass (in the same full-screen pass as the tone mapping: one pass over the screen less).
+   */
+  merged = false;
+
+  /** The lines' uniforms (normals, depth, strength...), shared with a FinishPass. */
+  get uniforms(): Record<string, THREE.IUniform> {
+    return this.mat.uniforms;
+  }
 
   override setSize(w: number, h: number): void {
     this.target.setSize(w, h);
@@ -313,6 +339,8 @@ export class InkPass extends Pass {
     u.uFar!.value = this.camera.far;
     u.uStrength!.value = this.strength;
     if (fog instanceof THREE.FogExp2) u.uFog!.value = fog.density;
+    this.needsSwap = !this.merged || this.renderToScreen;
+    if (!this.needsSwap) return;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }
@@ -365,4 +393,188 @@ export function toonify(m: THREE.MeshStandardMaterial): void {
       );
   };
   m.customProgramCacheKey = () => 'toon' + ((m.userData.toonK as number | undefined) ?? 1);
+}
+
+/**
+ * The scene render at the head of the chain. With `samples` > 0 the scene is drawn into a
+ * multisampled buffer of its own (hardware edge smoothing, MSAA) and the smoothed picture is
+ * copied into the composer's buffer; only this one buffer is multisampled, since the passes after
+ * it work on whole pixels and gain nothing from samples (and a multisampled half-float buffer at
+ * the high quality's pixel ratio is hundreds of megabytes: one is enough). 0: straight into the
+ * composer's buffer, as a plain RenderPass.
+ */
+export class SceneRenderPass extends RenderPass {
+  samples = 0;
+  private ms: THREE.WebGLRenderTarget | null = null;
+  private w = 1;
+  private h = 1;
+  private copy = new FullScreenQuad(
+    new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null } },
+      vertexShader: VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse;
+        varying vec2 vUv;
+        void main() { gl_FragColor = texture2D(tDiffuse, vUv); }`,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+
+  override setSize(w: number, h: number): void {
+    this.w = w;
+    this.h = h;
+    this.ms?.setSize(w, h);
+  }
+
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget, dt: number, mask: boolean): void {
+    if (this.samples <= 0 || this.renderToScreen) {
+      if (this.ms) {
+        // (Off: give the memory back.)
+        this.ms.dispose();
+        this.ms = null;
+      }
+      super.render(renderer, writeBuffer, readBuffer, dt, mask);
+      return;
+    }
+    if (!this.ms || this.ms.samples !== this.samples) {
+      this.ms?.dispose();
+      this.ms = new THREE.WebGLRenderTarget(this.w, this.h, { type: THREE.HalfFloatType, samples: this.samples });
+    }
+    // (The renderer resolves the samples into the target's texture at the end of the render.)
+    super.render(renderer, writeBuffer, this.ms, dt, mask);
+    (this.copy.material as THREE.ShaderMaterial).uniforms.tDiffuse!.value = this.ms.texture;
+    renderer.setRenderTarget(readBuffer);
+    this.copy.render(renderer);
+  }
+
+  override dispose(): void {
+    this.ms?.dispose();
+    this.copy.dispose();
+  }
+}
+
+/**
+ * The last full-screen pass of every look, in one go: the minimal day's ink lines (from the
+ * normals and depth a merged InkPass drew), the realistic day's colour finish (a light vignette,
+ * cooler shadows and warmer highlights; `grade` 0 leaves it out), then tone mapping and the sRGB
+ * encoding (as three's OutputPass, whose defines it keeps following). Was up to four passes: each
+ * reads and writes the whole screen, which costs more on a laptop's graphics than the maths.
+ */
+export class FinishPass extends OutputPass {
+  constructor(private ink?: InkPass) {
+    super();
+    const u = this.uniforms as Record<string, THREE.IUniform>;
+    u.uGrade = { value: 0 };
+    u.uInkOn = { value: 0 };
+    // (The very same uniform objects: what InkPass sets each frame is what this pass reads.)
+    if (ink) for (const [k, v] of Object.entries(ink.uniforms)) if (k !== 'tColor') u[k] = v;
+    (this as unknown as { material: THREE.RawShaderMaterial }).material.fragmentShader = /* glsl */ `
+      precision highp float;
+      precision highp sampler2D;
+      uniform sampler2D tDiffuse;
+      uniform float uGrade;
+      uniform float uInkOn;
+      #include <tonemapping_pars_fragment>
+      #include <colorspace_pars_fragment>
+      ${INK_PARS}
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        // The minimal day's ink lines (see InkPass.merged), in the scene's own light as before.
+        if (uInkOn > 0.5) c.rgb = inkOver(c.rgb, vUv);
+        if (uGrade > 0.0) {
+          // Colour finish, before tone mapping (in the light the scene was drawn with).
+          vec2 d = vUv - 0.5;
+          float vig = 1.0 - 0.32 * smoothstep(0.2, 0.75, dot(d, d) * 2.0);
+          float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+          vec3 split = mix(vec3(0.97, 0.99, 1.04), vec3(1.03, 1.0, 0.96), smoothstep(0.05, 0.6, l));
+          c.rgb = mix(c.rgb, c.rgb * split * vig, uGrade);
+        }
+        #ifdef LINEAR_TONE_MAPPING
+          c.rgb = LinearToneMapping(c.rgb);
+        #elif defined(REINHARD_TONE_MAPPING)
+          c.rgb = ReinhardToneMapping(c.rgb);
+        #elif defined(CINEON_TONE_MAPPING)
+          c.rgb = OptimizedCineonToneMapping(c.rgb);
+        #elif defined(ACES_FILMIC_TONE_MAPPING)
+          c.rgb = ACESFilmicToneMapping(c.rgb);
+        #elif defined(AGX_TONE_MAPPING)
+          c.rgb = AgXToneMapping(c.rgb);
+        #endif
+        #ifdef SRGB_TRANSFER
+          c = sRGBTransferOETF(c);
+        #endif
+        gl_FragColor = c;
+      }`;
+  }
+
+  /** How much of the realistic day's colour finish (0 … 1). */
+  set grade(v: number) {
+    (this.uniforms as Record<string, THREE.IUniform>).uGrade!.value = v;
+  }
+
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget, dt: number, mask: boolean): void {
+    // (Lines only when the ink pass drew its normals this frame and left the lines to this pass.)
+    const ink = this.ink;
+    (this.uniforms as Record<string, THREE.IUniform>).uInkOn!.value = ink && ink.enabled && ink.merged && !ink.needsSwap ? 1 : 0;
+    super.render(renderer, writeBuffer, readBuffer, dt, mask);
+  }
+}
+
+/**
+ * Ambient occlusion (quality high), two changes from three's GTAOPass:
+ * - with `half` (set by Sorter.resize at pixel ratio 1.5 and up), the occlusion is worked out at
+ *   half the width and height (a quarter of the pixels; its own normals and depth too) and
+ *   stretched over the picture when it is blended in. AO is a soft shade over tens of
+ *   centimetres, so it looks the same, at a quarter of the cost of its heaviest shader and of
+ *   the scene's extra render (the vertices still cost the same).
+ * - the shade is multiplied straight onto the picture in the composer's buffer, instead of first
+ *   copying the whole picture to the other buffer and blending there (one full-screen pass less).
+ */
+export class AoPass extends GTAOPass {
+  half = true;
+
+  constructor(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+    super(scene, camera, 512, 512);
+    this.needsSwap = false;
+  }
+
+  override setSize(w: number, h: number): void {
+    const k = this.half ? 2 : 1;
+    super.setSize(Math.max(1, Math.ceil(w / k)), Math.max(1, Math.ceil(h / k)));
+  }
+
+  override render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget): void {
+    if (this.renderToScreen || this.output !== GTAOPass.OUTPUT.Default) {
+      // (Debug views and a last pass: three's own way, which copies to the other buffer.)
+      this.needsSwap = true;
+      super.render(renderer, writeBuffer, readBuffer, 0, false);
+      return;
+    }
+    this.needsSwap = false;
+    // What three's pass does up to the denoised shade (its normals and depth, the shade, the
+    // denoise), without its output step...
+    const self = this as unknown as { _renderGBuffer: boolean; overrideVisibility(): void; restoreVisibility(): void; normalMaterial: THREE.MeshNormalMaterial; normalRenderTarget: THREE.WebGLRenderTarget };
+    if (self._renderGBuffer) {
+      self.overrideVisibility();
+      this.renderOverride(renderer, self.normalMaterial, self.normalRenderTarget, 0x7777ff, 1.0);
+      self.restoreVisibility();
+    }
+    const cam = this.camera as THREE.PerspectiveCamera;
+    const gu = this.gtaoMaterial.uniforms;
+    gu.cameraNear!.value = cam.near;
+    gu.cameraFar!.value = cam.far;
+    (gu.cameraProjectionMatrix!.value as THREE.Matrix4).copy(cam.projectionMatrix);
+    (gu.cameraProjectionMatrixInverse!.value as THREE.Matrix4).copy(cam.projectionMatrixInverse);
+    (gu.cameraWorldMatrix!.value as THREE.Matrix4).copy(cam.matrixWorld);
+    this.renderPass(renderer, this.gtaoMaterial, this.gtaoRenderTarget, 0xffffff, 1.0);
+    (this.pdMaterial.uniforms.cameraProjectionMatrixInverse!.value as THREE.Matrix4).copy(cam.projectionMatrixInverse);
+    this.renderPass(renderer, this.pdMaterial, this.pdRenderTarget, 0xffffff, 1.0);
+    // ...then the shade multiplied onto the picture where it is.
+    this.blendMaterial.uniforms.intensity!.value = this.blendIntensity;
+    this.blendMaterial.uniforms.tDiffuse!.value = this.pdRenderTarget.texture;
+    this.renderPass(renderer, this.blendMaterial, readBuffer);
+  }
 }

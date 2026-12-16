@@ -9,7 +9,6 @@
 // files to ship, and nothing that costs CPU per frame.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { canvasTexture } from './textures';
 import { RL_D, RL_W, type RoofLight } from './roof';
 
@@ -533,38 +532,6 @@ export function wear(m: THREE.MeshStandardMaterial, amount = 1): void {
   const key = m.customProgramCacheKey.bind(m);
   // (The opt-out is part of the key: otherwise a vehicle could share a worn program.)
   m.customProgramCacheKey = () => `${key()}-wear-${amount}-${m.userData.noWear ? 0 : 1}`;
-}
-
-/**
- * A light finish for the realistic day, as a camera would give it: the corners fall off
- * a little (vignette) and shadows lean cool while the light leans warm. One full-screen
- * pass, before tone mapping; off in the other looks.
- */
-export function gradePass(): ShaderPass {
-  const p = new ShaderPass({
-    uniforms: { tDiffuse: { value: null }, uAmount: { value: 1 } },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D tDiffuse;
-      uniform float uAmount;
-      varying vec2 vUv;
-      void main() {
-        vec4 c = texture2D(tDiffuse, vUv);
-        vec2 d = vUv - 0.5;
-        float vig = 1.0 - 0.32 * smoothstep(0.2, 0.75, dot(d, d) * 2.0);
-        float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-        vec3 split = mix(vec3(0.97, 0.99, 1.04), vec3(1.03, 1.0, 0.96), smoothstep(0.05, 0.6, l));
-        c.rgb = mix(c.rgb, c.rgb * split * vig, uAmount);
-        gl_FragColor = c;
-      }`,
-  });
-  p.enabled = false;
-  return p;
 }
 
 /**

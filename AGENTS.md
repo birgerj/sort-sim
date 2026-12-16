@@ -32,7 +32,7 @@ Read this before changing code. README.md describes the hall and the controls.
 
 | File | What |
 |---|---|
-| `src/main.ts` | Wires scene + music + HUD; URL parameters; frame loop; time of day (`tod` 0 day … 1 night). Exposes `window.sortsim` for the console and the screenshot script. |
+| `src/main.ts` | Wires scene + music + HUD; URL parameters; frame loop; time of day (`tod` 0 day … 1 night); dynamic resolution (`DynRes`, see Rendering). Exposes `window.sortsim` for the console and the screenshot script. |
 | `src/ui/walk.ts` | Walk mode input and on-screen controls: keys (WASD, E/Q up and down), mouse look, touch stick (left), look (right), Up/Down buttons, Walk/Fly switch and height; `Sorter.walkInput`, `walkAlt`, `walkTo`. Height `alt` above eye level; 0 is walking. |
 | `src/ui/deptIcons.ts` | Go to: department groups and order (`DEPT_GROUPS`; keys 1–9, 0 follow it via `orderDepts`) and an icon per department (Lucide, ISC). A new stop with `dept` set lands in a group More until it is added here. |
 | `src/ui/hud.ts`, `src/ui/style.css` | Start screen, caption, the dock (tabs Go to / Camera / Hub / Night / More, each with a panel that slides up above it; one layout for phones and desktops), keys, auto-hide with a mouse, settings in localStorage (`sortsim.settings`). |
@@ -54,7 +54,7 @@ Read this before changing code. README.md describes the hall and the controls.
 | `src/sim/addresses.ts` | Made-up recipients for the labels, written per country (`line1`, `line2`). |
 | `src/sim/postcodes.ts` | The 36 destinations of the chosen country with their postcode ranges (north doors shared out by volume with `planDoors` → `DOORS_PER_CITY`, `DOCK_CITY`; the next 20 south); `split` into cage/box ranges; `randomPostcode(rnd, south)` (the sorter asks about 20% south, less while the pickup tables fill up). |
 | `src/scene/labels.ts` | `Labels`: many signs with different text in one draw call (canvas atlas + instanced planes): cage boards, door screens, projected postcodes. Each atlas layout needs its own shader cache key. |
-| `src/scene/batch.ts` | `Batcher`: models are built from proxy objects; one `InstancedMesh` per geometry+material, matrices copied every frame (`kit.batch`); remembers which parts have ever moved (`flips`, `onlyStill`, for the baked shade). Robots, forklifts, cages and trailers use it (people are skinned meshes, see `people.ts`). |
+| `src/scene/batch.ts` | `Batcher`: models are built from proxy objects; one `InstancedMesh` per geometry+material, matrices copied every frame (`kit.batch`) and sent to the graphics card only where they changed (a still batch is not sent; the baked shadow counts every batch as moving); remembers which parts have ever moved (`flips`, `onlyStill`, for the baked shade). Robots, forklifts, cages and trailers use it (people are skinned meshes, see `people.ts`). |
 | `src/scene/merge.ts` | `StaticMerge`: merges the hall's fixed single meshes (per parent, material, flags, 24 m patch) after the build, keeps the originals and takes a group apart again when one of them turns out to move or hide (see Quality / Static merging). |
 | `src/scene/trucks.ts` | `Trucks`: a trailer behind every dock door, and a screen above it. Full (2 cages / 4 boxes) or by hand (`cleardown`) → cleardown (amber lamp flashes; waits while `hold()` says the workers are still loading: always while someone is in the trailer or pushing a cage in, up to `WAIT_CAGES` beats for cages still to go; cage slots are not drawn, the docks show the real cages) → door down → truck leaves → new empty truck → door up. |
 | `src/scene/manualSort.ts` | `ManualSort`: robots tip envelopes into a hopper west of row 2; a roller belt takes them to the table; a worker puts them in pigeonholes and empties full ones into the crates. Day only, few parcels. |
@@ -65,7 +65,8 @@ Read this before changing code. README.md describes the hall and the controls.
 | `src/scene/bodySdf.ts` | The body under the clothes: torso (pelvis, seat, belly, ribcage, chest, armpit folds, back muscles, neck), legs to the ankle and arms to the wrist as distance-field shapes blended per part (`bodyField`), limbs joining the torso only near their joint; turned into a mesh by surface nets on a grid with dense rings at the joints and wide ones along the long parts (`bendStep`), at `BODY_LEVELS` (12.5, 32, 40 mm). Skin weights from a soft minimum over each bone's shapes; the torso follows a limb only near its joint. |
 | `src/scene/bakedBodies.ts` | The coarse and far bodies, made at build time (`vite.config.ts` plugin `bakedBodies`) into `bodies.bin` (about 0.9 MB; normals, colours and weights as bytes) and read at start (`loadBakedBodies`). The fine level is made in the browser after load (`startLaterWork`), as are the fine gear meshes. Tested. |
 | `src/scene/motion.ts` | How people move: `gait` (feet placed, not swung: each stands still on the floor while the body passes over it, then swings forward on an arc, heel to toe; legs by IK; hips rise and fall smoothly, held below what the legs can reach; one step per beat, stride from the speed; `inPlace` for dancing), `crouch` and `reach` (two-bone IK for legs and arms), `sit`, and `settle` last each frame (pelvis, breathing, weight shift, ponytail spring, feet flat, blinking, talking). Tested in `tests/motion.test.ts`. |
-| `src/scene/post.ts` | `InkPass` (screen-space outlines), `toonify`/`TOON` (flat day shading), blob texture. |
+| `src/scene/post.ts` | The frame's passes: `SceneRenderPass` (the scene render, MSAA when `samples` > 0), `AoPass` (GTAO at half size, multiplied in place), `InkPass` (screen-space outlines; `merged`: only its normals, the lines are drawn by `FinishPass`), `FinishPass` (ink lines, the Day colour finish `grade`, tone mapping and sRGB in one pass); `toonify`/`TOON` (flat day shading), blob texture. |
+| `src/scene/dynRes.ts` | `DynRes`: dynamic resolution, pure (fed frame times by `main.ts`). Tested. |
 | `src/scene/screens.ts` | Live canvases: dashboard, wall KPI boards, clocks (real time). Fed by `HubStats` from the scene. The control room's video wall (`updateMap`) remembers where it drew scanners, chutes, dock doors, robots and scanner panels; `hitMap` says what is under a pixel, and `Sorter.tapWall` (from the HUD's tap) flies there (a `goSpot` to the hidden `spot` stop) or follows the robot. |
 | `src/scene/life.ts` | Walkers (day), ride-on scrubber, charging station, exit signs, extinguishers, first aid, walkways (`addWalkway` round the loop, `addFloorPath` straight; tape always, the worn coating only in Day via the Sorter's `realOnly`), a coffee machine, floor zone names. |
 | `src/sim/faults.ts` | `FaultPlan`: dock chute faults without drawing (kinds and display text in `FAULT_TEXT`; `tick(bt)` starts random ones, `trigger`, `repairing`, `repaired`, `only` for the chutes the technician can reach). Random numbers come from outside (seeded runs). Tested. |
@@ -85,7 +86,7 @@ Read this before changing code. README.md describes the hall and the controls.
 | `src/scene/roof.ts` | `Roof`: 18 flat skylights (curb, level glass, glazing bars) in two rows at z ±20, one in every other bay between the roof beams; both ceilings have holes for them (`ceilingWithLights`). Above them a sky dome that follows the camera: light blue with drifting flat clouds by day, stars and grey clouds at night (`uDay`). |
 | `src/scene/party.ts` | Night party: DJ booth on the maintenance platform inside the loop's west end (`PLATFORM_X`), laser fans, mirror-ball floor spots, confetti on the drop. |
 | `src/scene/groundAo.ts` | The baked shade round what stands on the floor, in Day (`bakeGroundAo`, `groundAo`). |
-| `src/scene/realDay.ts` | The realistic day look ("Day"): generated worn-concrete floor (`realFloorMaps`), world-space grime that never tiles (`grime`), a generated daylight environment (`dayEnvironment`), daylight shafts under the roof lights (`lightShafts`, one draw call), wheel marks (`wheelTracks`), paint wear (`wear`, `REAL`), colour finish (`gradePass`). Built in `Sorter.buildRealHall`. |
+| `src/scene/realDay.ts` | The realistic day look ("Day"): generated worn-concrete floor (`realFloorMaps`), world-space grime that never tiles (`grime`), a generated daylight environment (`dayEnvironment`), daylight shafts under the roof lights (`lightShafts`, one draw call), wheel marks (`wheelTracks`), paint wear (`wear`, `REAL`). (Its colour finish is `FinishPass.grade` in `post.ts`.) Built in `Sorter.buildRealHall`. |
 | (racks) | `Sorter.buildRacks`: six 42U server racks against the west wall; fronts drawn by `rackFront` (servers with drive bays, switches, patch panels, blanks, empty slots), a pull-out console with the live dash screen, blinking status LEDs in one instanced mesh (`blinkRacks`, only near the camera). |
 | `src/scene/stackLights.ts` | `StackLights`: three-colour signal towers in the hub plan's code (`chuteFill`: off empty, green filling, amber over 60 % or truck in cleardown, red full; disco at night), one on each chute's pillar above its display and one on a post at the end of each dock chute and robot station chute. All towers: two draw calls. Driven by `Sorter.updateTowers`. |
 | `src/scene/textures.ts` | Generated, cached textures: cardboard, pallet wood, wire mesh, sectional door, checker plate, hi-vis, day floor and wall cladding, brushed steel. |
@@ -191,6 +192,22 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   `high`. The ink pass scales its line width with the pixel ratio. Shadow
   casting is set once in `setupShadows()`: standard-material meshes, except
   single parts under 12 cm (they only receive).
+- **Post-processing chain** (`post.ts`, set up in the Sorter's constructor,
+  switched in `applyTheme`): scene (`SceneRenderPass`) → AO (high) → ink
+  normals (Minimal) → bloom (night) → `FinishPass` (ink lines, Day grade, tone
+  mapping, sRGB) → SMAA. The canvas has no antialias of its own (everything is
+  drawn into the composer's buffers). Edge smoothing: on high, Day and Night
+  use 4× MSAA on the scene render only (one multisampled buffer); the Minimal
+  day uses SMAA (its ink lines come after the scene), not on low; Day below
+  high keeps SMAA; Night below high has none. SMAA runs last, on the finished
+  sRGB picture. GTAO works at half width and height (at pixel ratio 1.5 and
+  up) and is multiplied straight into the picture (no copy).
+- **Dynamic resolution** (`dynRes.ts`, `main.ts`; normal and high, never
+  low; `?dynres=0` turns it off, and the screenshot and measuring scripts
+  do): frame times are smoothed; over about 53 fps' worth the pixel ratio
+  steps down (× 0.875, then × 0.75), after a while on time it tries a step
+  up again (a failed try doubles the wait). Each change waits 1.5 s: a
+  resize re-allocates every buffer.
 - **Level of detail and culling** (measure with `scripts/measure.mjs`):
   people switch at `LOD_DIST` × `LOD_SCALE` (`setPeopleLod`; the far level
   has half-segment small parts); parcels beyond 22 m × `LOD_SCALE` are plain
@@ -264,9 +281,9 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   lamps still glow.
   More in Day: supports and table legs in dark RAL blue (`kit.realColor`,
   `RAL_BLUE`), soft light pools under the LED fixtures (`lightPools`, one
-  draw call), SMAA edge smoothing, every parcel its own kraft shade with worn
+  draw call), SMAA edge smoothing (MSAA on high), every parcel its own kraft shade with worn
   edges (`parcelWear`, seeded from its instance colour), dirty roof glass.
-  A light vignette and warm/cool finish (`gradePass`) runs only in
+  A light vignette and warm/cool finish (`FinishPass.grade`) runs only in
   Day. The Day hall is built the first time Day is chosen.
   Rounded edges: box faces get their edges rounded in the light (`bevel` in `realDay.ts`, on
   `std()` and themed materials, gated by `BEVEL`; radius 10 mm, `?bevel=<millimetres>` for
@@ -306,7 +323,7 @@ the simulation:
   (mesh sides, casters, handle), rounded parcels, day ceiling (LED
   fixtures, cable trays).
   Pass 4: screen-space ink, toon shading, contact shadows, quality levels
-  (AO, sun shadows, mirror floor, depth of field), projector pictures,
+  (AO, sun shadows, mirror floor; the depth of field is gone again), projector pictures,
   scan lines, wall openings with trailers, walkers and vehicles, live
   screens, safety details, break area, parcel shapes (box, envelope,
   polybag, tube), night party, loop-ride camera.

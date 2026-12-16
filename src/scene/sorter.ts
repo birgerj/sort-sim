@@ -17,13 +17,8 @@
 import * as THREE from 'three';
 import { onCountry, pcDigits, type Country } from '../sim/countries';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { BokehPass } from 'three/addons/postprocessing/BokehPass.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
@@ -38,10 +33,10 @@ import { FAULT_TEXT, FaultPlan } from '../sim/faults';
 import { AISLE_Z, BoxYard, DOORS } from './boxYard';
 import { buildForklift } from './forklift';
 import { buildHuman, setPeopleLod } from './people';
-import { blobTexture, InkPass, TOON, toonify } from './post';
+import { AoPass, blobTexture, FinishPass, InkPass, SceneRenderPass, TOON, toonify } from './post';
 import { StackLights } from './stackLights';
 import { AO, aoOptions, bakeGroundAo, groundAo } from './groundAo';
-import { BEVEL, bevel, bevelOptions, CAGE_TRACKS, dayEnvironment, FLOOR_TILE_M, gradePass, grime, lightShafts, REAL, realFloorMaps, ROBOT_TRACKS, trayWear, wear, wheelTracks, beltWear, litPaper, lightPools, parcelWear } from './realDay';
+import { BEVEL, bevel, bevelOptions, CAGE_TRACKS, dayEnvironment, FLOOR_TILE_M, grime, lightShafts, REAL, realFloorMaps, ROBOT_TRACKS, trayWear, wear, wheelTracks, beltWear, litPaper, lightPools, parcelWear } from './realDay';
 import { Life } from './life';
 import { HUMANS, INK_MASK_LAYER } from './people';
 import { FORKLIFTS } from './forklift';
@@ -1277,13 +1272,14 @@ export class Sorter implements Scene3D {
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
-  /** Vignette and warm/cool finish of the realistic day. */
-  private grade: ShaderPass;
+  /** The last full-screen pass: ink lines, the realistic day's finish, tone mapping, sRGB. */
+  private finish: FinishPass;
+  /** The scene render (with MSAA on high when there are no ink lines). */
+  private scenePass: SceneRenderPass;
   private smaa: SMAAPass;
   /** Day outlines as a screen effect. */
   private ink: InkPass;
-  private gtao: GTAOPass;
-  private bokeh: BokehPass;
+  private gtao: AoPass;
   private mirror: Reflector | null = null;
   private quality: Quality = 'normal';
   private scene = new THREE.Scene();
@@ -1510,7 +1506,10 @@ export class Sorter implements Scene3D {
     this.batcher = new Batcher(this.scene);
     this.canvas = document.createElement('canvas');
     this.canvas.className = 'vis-canvas';
-    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, powerPreference: 'high-performance' });
+    // (No antialias on the canvas: everything is drawn into the composer's buffers, so the canvas's
+    // own multisampling would only smooth the last full-screen quad. Edge smoothing is
+    // SceneRenderPass's MSAA or SMAA, see applyTheme.)
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: false, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
     this.scene.background = new THREE.Color(0x0b0910);
@@ -1520,8 +1519,9 @@ export class Sorter implements Scene3D {
     // shadows, mirror) would otherwise walk the whole graph again.
     this.scene.matrixWorldAutoUpdate = false;
     this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.gtao = new GTAOPass(this.scene, this.camera, 512, 512);
+    this.scenePass = new SceneRenderPass(this.scene, this.camera);
+    this.composer.addPass(this.scenePass);
+    this.gtao = new AoPass(this.scene, this.camera);
     this.gtao.enabled = false;
     this.gtao.blendIntensity = 0.85;
     // AO is worked out from depth and normals: see-through things that write no depth (floor marks,
@@ -1544,16 +1544,16 @@ export class Sorter implements Scene3D {
     this.composer.addPass(this.ink);
     this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.8, 0.55, 0.6);
     this.composer.addPass(this.bloom);
-    this.bokeh = new BokehPass(this.scene, this.camera, { focus: 10, aperture: 0.0025, maxblur: 0.006 });
-    this.bokeh.enabled = false;
-    this.composer.addPass(this.bokeh);
-    this.grade = gradePass();
-    this.composer.addPass(this.grade);
-    // Edge smoothing: for the realistic day (stair-stepped edges), and the minimal look's ink lines.
+    // The ink lines, the realistic day's colour finish, tone mapping and sRGB in one full-screen pass.
+    // (The ink pass only draws its normals and depth: see InkPass.merged.)
+    this.ink.merged = true;
+    this.finish = new FinishPass(this.ink);
+    this.composer.addPass(this.finish);
+    // Edge smoothing (SMAA) where there is no MSAA (see applyTheme): last, on the finished
+    // sRGB picture, which is what its edge detection is made for.
     this.smaa = new SMAAPass(1, 1);
     this.smaa.enabled = false;
     this.composer.addPass(this.smaa);
-    this.composer.addPass(new OutputPass());
     try {
       const saved = localStorage.getItem(CAM_KEY);
       // ("auto", from before the tour took in parcels itself, is the tour now.)
@@ -1929,6 +1929,9 @@ export class Sorter implements Scene3D {
     const r = Math.max(0.3, ratio);
     if (this.renderer.getPixelRatio() !== r) {
       this.ink.pixelRatio = r;
+      // AO at half size only where a device pixel is small (1.5 and up): at ratio 1 its
+      // stretched texels would be two screen pixels wide and show as a seam along edges.
+      this.gtao.half = r >= 1.5;
       this.renderer.setPixelRatio(r);
       this.composer.setPixelRatio(r);
     }
@@ -2182,8 +2185,6 @@ export class Sorter implements Scene3D {
       this.keyLight.position.copy(this.look).add(this.t.set(25, 45, 30));
       this.keyLight.target.position.copy(this.look);
     }
-    // (No depth of field when following a parcel: the blurred background did not look right.)
-    this.bokeh.enabled = false;
     this.bloom.strength = (0.75 + this.kick * 0.35 + this.snare * 0.15) * (1 - this.day);
     this.bloom.enabled = this.day < 0.98 && this.fx.bloom;
     if (this.merger.check(this.time)) {
@@ -2431,10 +2432,14 @@ export class Sorter implements Scene3D {
     if (this.shadowMode !== 'baked') return;
     const w = this.moverWatch;
     if (w && this.time >= w.until) {
+      // (The batcher's meshes count as moving: they hold robots, forklifts, cages and trailers
+      // among still machine parts, and it only sends the matrices that changed, so a batch can
+      // stand still for the moment it is watched.)
+      const batched = new Set<THREE.Object3D>(this.batcher.meshes());
       this.movers = w.list
         .filter(({ m, w: mw, v }) => {
           const im = m as THREE.InstancedMesh;
-          return (m as THREE.SkinnedMesh).isSkinnedMesh || !m.matrixWorld.equals(mw) || (im.isInstancedMesh && im.instanceMatrix.version !== v);
+          return batched.has(m) || (m as THREE.SkinnedMesh).isSkinnedMesh || !m.matrixWorld.equals(mw) || (im.isInstancedMesh && im.instanceMatrix.version !== v);
         })
         .map(({ m }) => m);
       for (const m of this.movers) m.castShadow = false;
@@ -4932,11 +4937,16 @@ export class Sorter implements Scene3D {
       p.m.roughness = p.r + (p.pr - p.r) * rd;
       p.m.metalness = p.mt + (p.pm - p.mt) * rd;
     }
-    this.grade.enabled = this.real && day > 0.02;
-    // Edge smoothing: the realistic day, and the ink lines of the minimal look (but not on low: it
-    // costs three passes over the screen).
-    this.smaa.enabled = this.real ? day > 0.5 : this.quality !== 'low';
-    (this.grade.uniforms.uAmount as THREE.IUniform<number>).value = day;
+    this.finish.grade = this.real && day > 0.02 ? day : 0;
+    // Edge smoothing. On high, without ink lines (the realistic day, the night): MSAA on the
+    // scene render, smoother on thin parts (wires, lasers), instead of SMAA's three passes over
+    // the screen. The ink lines are drawn after the scene, so the minimal day needs SMAA
+    // (not on low). The realistic day keeps SMAA below high (on low too, as before); the night
+    // below high goes without: bloom and haze soften its edges and the realistic night never had it.
+    const inked = !this.real && day > 0.02;
+    const msaa = this.quality === 'high' && !inked;
+    this.scenePass.samples = msaa ? 4 : 0;
+    this.smaa.enabled = !msaa && (this.real ? day > 0.5 : inked && this.quality !== 'low');
     const show = day > 0.5;
     if (show === this.dayShown) return;
     this.dayShown = show;

@@ -19,6 +19,8 @@ interface Batch {
   moved: Uint8Array | null;
   /** Per part: 1 when it belongs to something that can move (worked out once, see `onlyStill`). */
   mobile: Uint8Array | null;
+  /** The whole batch must be sent again (its matrices were rewritten outside `update`). */
+  full: boolean;
 }
 
 /** The matrix elements compared to see whether a part moved: its place, and two that change with any turn. */
@@ -40,7 +42,7 @@ export class Batcher {
     const key = `${geo.uuid}|${mat.uuid}|${noInk ? 1 : 0}`;
     let b = this.batches.get(key);
     if (!b) {
-      b = { geo, mat, proxies: [], colors: [], mesh: null, noInk, last: null, moved: null, mobile: null };
+      b = { geo, mat, proxies: [], colors: [], mesh: null, noInk, last: null, moved: null, mobile: null, full: false };
       this.batches.set(key, b);
       this.list.push(b);
     }
@@ -59,6 +61,8 @@ export class Batcher {
     for (const b of this.list) {
       const m = new THREE.InstancedMesh(b.geo, b.mat, b.proxies.length);
       m.frustumCulled = false;
+      // (Rewritten in part most frames.)
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       if (b.colors.some((c) => c)) {
         b.colors.forEach((c, i) => m.setColorAt(i, c ?? new THREE.Color(1, 1, 1)));
       }
@@ -77,33 +81,63 @@ export class Batcher {
    * Bring the scene graph's world matrices up to date (the one walk per frame: the scene's
    * own automatic update is off) and copy the proxies' world matrices. Call after the models
    * are posed, just before drawing.
+   *
+   * Only what changed goes to the graphics card: a batch whose parts all stand where they stood
+   * (a parked forklift, roll cages between pushes, machine parts) is not sent again, and for the
+   * others only the stretch from the first to the last changed part. (Sending every matrix of
+   * every batch every frame was a few hundred kilobytes a frame for the most part unchanged.)
+   *
+   * The instances are not packed by what the camera sees: the same meshes cast the sun's shadow
+   * (live, round the camera, and the baked one over the whole hall), are drawn for the ink lines
+   * and the baked shade, and the parts' order is their identity (colours, `onlyStill`).
    */
   update(): void {
     this.root.updateMatrixWorld();
+    const hidden = HIDDEN.elements;
     for (const b of this.list) {
       const m = b.mesh;
       if (!m) continue;
       const first = !b.last;
       const last = (b.last ??= new Float32Array(b.proxies.length * WATCHED.length));
       const moved = (b.moved ??= new Uint8Array(b.proxies.length));
-      b.proxies.forEach((p, i) => {
+      const arr = m.instanceMatrix.array as Float32Array;
+      let lo = -1;
+      let hi = -1;
+      const n = b.proxies.length;
+      for (let i = 0; i < n; i++) {
+        const p = b.proxies[i]!;
         const shown = this.shown(p);
-        m.setMatrixAt(i, shown ? p.matrixWorld : HIDDEN);
+        const e = shown ? p.matrixWorld.elements : hidden;
+        const o16 = i * 16;
+        let k = 0;
+        while (k < 16 && arr[o16 + k] === e[k]) k++;
+        if (k < 16) {
+          for (; k < 16; k++) arr[o16 + k] = e[k]!;
+          if (lo < 0) lo = i;
+          hi = i;
+        }
         // Has it moved since it was last in sight? (Being hidden for a while is not moving.)
-        if (!shown) return;
-        const e = p.matrixWorld.elements;
+        if (!shown) continue;
         let o = i * WATCHED.length;
         let differs = false;
-        for (const k of WATCHED) {
-          if (Math.abs(last[o]! - e[k]!) > 1e-4) differs = true;
-          last[o++] = e[k]!;
+        for (const w of WATCHED) {
+          if (Math.abs(last[o]! - e[w]!) > 1e-4) differs = true;
+          last[o++] = e[w]!;
         }
         if (differs && !first && !moved[i] && this.frames > 2) {
           moved[i] = 1;
           this.flips++;
         }
-      });
-      m.instanceMatrix.needsUpdate = true;
+      }
+      if (b.full) {
+        // (Everything was rewritten by `onlyStill`: the whole batch goes once more.)
+        b.full = false;
+        m.instanceMatrix.clearUpdateRanges();
+        m.instanceMatrix.needsUpdate = true;
+      } else if (lo >= 0) {
+        m.instanceMatrix.addUpdateRange(lo * 16, (hi - lo + 1) * 16);
+        m.instanceMatrix.needsUpdate = true;
+      }
     }
     this.frames++;
   }
@@ -132,6 +166,7 @@ export class Batcher {
       b.proxies.forEach((_, i) => {
         if (mob[i] || b.moved?.[i]) m.setMatrixAt(i, HIDDEN);
       });
+      m.instanceMatrix.clearUpdateRanges();
       m.instanceMatrix.needsUpdate = true;
     }
     return () => {
@@ -139,7 +174,9 @@ export class Batcher {
         const m = b.mesh;
         if (!m) continue;
         b.proxies.forEach((p, i) => m.setMatrixAt(i, this.shown(p) ? p.matrixWorld : HIDDEN));
+        m.instanceMatrix.clearUpdateRanges();
         m.instanceMatrix.needsUpdate = true;
+        b.full = true;
       }
     };
   }
