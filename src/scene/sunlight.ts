@@ -30,8 +30,8 @@ const HALL_YAW = 18 * D2R;
 /** The sun's day here: from MORNING to EVENING and back. */
 const MORNING = 8.75;
 const EVENING = 16.25;
-/** Hub minutes for a whole swing (there and back): at 120 BPM, about 80 minutes of watching. */
-const SWING = 2400;
+/** Hub minutes for a whole swing (there and back): at 120 BPM, about 6 minutes of watching, so the patches visibly travel. */
+const SWING = 180;
 /** The hub clock starts at 10:00 on the sun's clock (rising towards noon). */
 const START = 10;
 

@@ -3,22 +3,24 @@ import * as THREE from 'three';
 import { cloudOver, kelvin, setSkylights, skyIndex, sunAt, sunDirection, sunHour } from '../src/scene/sunlight';
 
 describe('the Day sun', () => {
-  it('starts at 10:00 and swings slowly between morning and afternoon', () => {
+  it('starts at 10:00 and swings between morning and afternoon in about 6 minutes', () => {
     expect(sunHour(0)).toBeCloseTo(10, 5);
     let lo = 24;
     let hi = 0;
     let step = 0;
-    for (let m = 0; m <= 4800; m += 5) {
+    for (let m = 0; m <= 360; m += 1) {
       const h = sunHour(m);
       lo = Math.min(lo, h);
       hi = Math.max(hi, h);
-      if (m) step = Math.max(step, Math.abs(h - sunHour(m - 5)));
+      if (m) step = Math.max(step, Math.abs(h - sunHour(m - 1)));
     }
     expect(lo).toBeGreaterThan(8.7);
     expect(hi).toBeLessThan(16.3);
     expect(hi - lo).toBeGreaterThan(7);
-    // Five hub minutes (a few seconds) never move it more than a few minutes of sun time.
-    expect(step * 60).toBeLessThan(4);
+    // One hub minute (two seconds at 120 BPM) never moves it more than ten minutes of sun time.
+    expect(step * 60).toBeLessThan(10);
+    // A whole swing, there and back, is 180 hub minutes: 6 minutes of watching at 120 BPM.
+    expect(sunHour(180)).toBeCloseTo(10, 5);
   });
 
   it('stands in the south at noon, east in the morning, west in the afternoon, never below the roof lights', () => {
