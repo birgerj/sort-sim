@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { REAL } from './realDay';
 import { canvasTexture } from './textures';
+import { CLOUD_H } from './sunlight';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import type { FloorKit } from './floor';
@@ -69,6 +70,7 @@ void main() {
 const SKY_FRAG = /* glsl */ `
 uniform float uDay;
 uniform float uTime;
+uniform vec2 uCam;
 varying vec3 vDir;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -86,8 +88,10 @@ float fbm(vec2 p) {
 void main() {
   vec3 d = normalize(vDir);
   float h = clamp(d.y, 0.0, 1.0);
-  // Clouds on a flat layer high above: project the view ray onto it.
-  vec2 uv = d.xz / max(d.y, 0.08) * 0.9 + vec2(uTime * 0.012, uTime * 0.004);
+  // Clouds on a flat layer high above: project the view ray onto it. By day the layer is not
+  // quite at infinity (CLOUD_H in sunlight.ts): it shifts a little as the camera moves, and the
+  // clouds' shadows on the floor (the same field) match what is seen through the roof lights.
+  vec2 uv = d.xz / max(d.y, 0.08) * 0.9 + vec2(uTime * 0.012, uTime * 0.004) + uCam * uDay;
   float c = fbm(uv * 0.55);
   // Sparse: only the tops of the noise become cloud; a narrow edge keeps them flat, as drawn.
   float cloud = smoothstep(0.52, 0.56, c) * smoothstep(0.02, 0.2, d.y);
@@ -126,6 +130,8 @@ export class Roof {
   private skyMat: THREE.ShaderMaterial;
   private glassMat: THREE.MeshBasicMaterial;
   private readonly glassDay = new THREE.Color(0xcfe6f2);
+  /** Clouds at a finite height (they shift as the camera moves): the realistic day only. */
+  parallax = false;
 
   /** `hh`: ceiling height. */
   constructor(k: FloorKit, lights: RoofLight[], hh: number) {
@@ -193,7 +199,7 @@ export class Roof {
     this.skyMat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT,
       fragmentShader: SKY_FRAG,
-      uniforms: { uDay: { value: 1 }, uTime: { value: 0 } },
+      uniforms: { uDay: { value: 1 }, uTime: { value: 0 }, uCam: { value: new THREE.Vector2() } },
       side: THREE.BackSide,
       depthWrite: false,
       fog: false,
@@ -205,15 +211,28 @@ export class Roof {
     k.put(this.sky);
   }
 
+  /** Centres the sky dome on `p` (the camera, or a light probe while it takes its pictures, smaller to fit its range). */
+  skyAt(p: THREE.Vector3, scale = 1): void {
+    this.sky.position.copy(p);
+    this.sky.scale.setScalar(scale);
+    this.sky.updateMatrixWorld();
+    (this.skyMat.uniforms.uCam!.value as THREE.Vector2).set(p.x, p.z).multiplyScalar(this.parallax ? 0.9 / CLOUD_H : 0);
+  }
+
   /** `bt` beats (clouds drift a little each beat), `day` 0 night … 1 day. */
   update(bt: number, day: number, camera: THREE.Camera): void {
-    this.sky.position.copy(camera.position);
+    this.skyAt(camera.position);
     this.skyMat.uniforms.uDay!.value = day;
-    this.skyMat.uniforms.uTime!.value = bt * 0.5;
+    this.skyMat.uniforms.uTime!.value = skyTime(bt);
     // Pale by day; at night almost clear and dark, so the stars show.
     this.glassMat.opacity = 0.03 + 0.09 * day;
     this.glassMat.color.setHex(0x0a0e1a).lerp(this.glassDay, day);
   }
+}
+
+/** The sky's clock (the clouds' drift) for `bt` beats: the same as `uTime` in the shader. */
+export function skyTime(bt: number): number {
+  return bt * 0.5;
 }
 
 /** Dirt on a pane of roof glass (colour, and how much in alpha): dust, rain streaks, grimy edges. */

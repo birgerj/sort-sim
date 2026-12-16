@@ -219,7 +219,7 @@ With a mouse, the dock fades after three seconds without movement or a key and c
 
 URL parameters: `?time=day|night`, `?look=minimal|real` (the day as a drawing or lit like a photo), `?camera=fly|follow|walk`,
 `?speed=0.5|1|2|4`, `?rate=<parcels per minute>`, `?faults=0` (no random faults), `?dept=<id>` (e.g. `docks`, `boxes`, `loop`, `store`), `?mute=1`, `?ui=0`
-(no controls: for recordings), `?quality=low|high`, `?night=party|calm|dark`.
+(no controls: for recordings), `?quality=low|high`, `?night=party|calm|dark`, `?sun=<hour>` (the realistic day's sun held at that hour, e.g. `9` or `15.5`; otherwise it moves slowly from morning to afternoon and back), `?gi=0` (the realistic day without the baked bounce light).
 
 ## Development
 

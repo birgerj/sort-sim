@@ -209,51 +209,61 @@ export function dayEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
 
 /**
  * Shafts of daylight under the roof lights: one slanted, soft-edged volume per
- * roof light, all in one mesh (one draw call), slanting with the sun. Faint
- * and additive: they read as light in dusty air.
+ * roof light, all in one mesh (one draw call), slanting with the sun (they
+ * follow it as it moves: `ShaftSun`). Faint and additive: they read as light in
+ * dusty air.
  */
-export function lightShafts(lights: RoofLight[], roofY: number, sun: THREE.Vector3): THREE.Mesh {
-  const dir = sun.clone().normalize();
-  // Where the shaft from the roof (y) meets the floor (0): move against the sun.
-  const shift = new THREE.Vector2(-dir.x / dir.y, -dir.z / dir.y).multiplyScalar(roofY);
+export function lightShafts(lights: RoofLight[], roofY: number, sun: ShaftSun): THREE.Mesh {
   const geos: THREE.BufferGeometry[] = [];
   for (const l of lights) {
     const g = new THREE.BoxGeometry(RL_W, roofY, RL_D, 1, 1, 1);
     g.translate(0, roofY / 2, 0);
     const p = g.attributes.position!;
     const h = new Float32Array(p.count);
+    const li = new Float32Array(p.count).fill(sun.index(l.x, l.z));
     for (let i = 0; i < p.count; i++) {
-      const y = p.getY(i);
-      const t = 1 - y / roofY; // 0 at the roof, 1 at the floor
-      p.setX(i, p.getX(i) + l.x + shift.x * t);
-      p.setZ(i, p.getZ(i) + l.z + shift.y * t);
-      h[i] = y / roofY;
+      p.setX(i, p.getX(i) + l.x);
+      p.setZ(i, p.getZ(i) + l.z);
+      h[i] = p.getY(i) / roofY;
     }
     g.setAttribute('h', new THREE.BufferAttribute(h, 1));
+    g.setAttribute('li', new THREE.BufferAttribute(li, 1));
     g.deleteAttribute('normal');
     geos.push(g);
   }
   const merged = mergeSimple(geos);
+  // (The sun moves: the shafts lean with it in the vertex shader, so their bounds must allow for it.)
+  merged.boundingSphere = new THREE.Sphere(merged.boundingSphere!.center.clone(), merged.boundingSphere!.radius + 3 * roofY);
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uStrength: { value: 0.18 }, uCol: { value: new THREE.Color(1.0, 0.96, 0.86) } },
+    uniforms: { uStrength: sun.strength, uCol: { value: new THREE.Color(1.0, 0.96, 0.86) }, uShift: sun.shift, uDim: sun.dim },
     vertexShader: /* glsl */ `
       attribute float h;
+      attribute float li;
+      uniform vec2 uShift;
+      uniform float uDim[${sun.dim.value.length}];
       varying float vH;
+      varying float vDim;
       varying vec2 vUv;
       void main() {
         vH = h;
         vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        vDim = uDim[int(li + 0.5)];
+        // From the roof (h 1) down to the floor (h 0) the shaft moves away from the sun.
+        vec3 p = position;
+        p.xz += uShift * (1.0 - h);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */ `
       uniform float uStrength;
       uniform vec3 uCol;
       varying float vH;
+      varying float vDim;
       varying vec2 vUv;
       void main() {
-        // Soft at the sides of each face, strongest under the roof, gone at the floor.
+        // Soft at the sides of each face, strongest under the roof, gone at the floor; dimmed by
+        // a cloud over its roof light.
         float side = sin(3.14159 * vUv.x) * sin(3.14159 * clamp(vUv.y, 0.0, 1.0) * 0.999 + 0.0005);
-        float a = uStrength * pow(side, 1.5) * smoothstep(0.0, 0.7, vH) * (0.35 + 0.65 * vH);
+        float a = uStrength * vDim * vDim * pow(side, 1.5) * smoothstep(0.0, 0.7, vH) * (0.35 + 0.65 * vH);
         gl_FragColor = vec4(uCol * a, 1.0);
       }`,
     transparent: true,
@@ -265,6 +275,17 @@ export function lightShafts(lights: RoofLight[], roofY: number, sun: THREE.Vecto
   mesh.userData.noInk = true;
   mesh.renderOrder = 5;
   return mesh;
+}
+
+/**
+ * What the light shafts follow (shared uniforms, see sunlight.ts): where the foot of a shaft
+ * lies from under its roof light, the brightness, and per roof light the cloud dimming.
+ */
+export interface ShaftSun {
+  shift: { value: THREE.Vector2 };
+  strength: { value: number };
+  dim: { value: number[] };
+  index: (x: number, z: number) => number;
 }
 
 /** Merge non-indexed-compatible box geometries (position, uv, h) into one. */

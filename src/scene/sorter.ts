@@ -48,7 +48,10 @@ import { FORKLIFTS } from './forklift';
 import { XmasSet } from './xmas';
 import { onDecor, shows } from '../sim/season';
 import { Party } from './party';
-import { Roof, ceilingWithLights, roofLights } from './roof';
+import { Roof, RL_D, RL_W, ceilingWithLights, roofLights, skyTime } from './roof';
+import { cloudOver, SOFT_SUN_RADIUS, SUN, setSkylights, skyIndex, sunAt, sunHour, sunlit, sunOptions, type Sun } from './sunlight';
+import { ProbeBaker } from './probes';
+import { MoverShadows, type SunCaster } from './sunShadows';
 import { Crowd } from './crowd';
 import { StaticMerge } from './merge';
 import { ANTICS } from './antics';
@@ -115,6 +118,7 @@ const HZC = (NZ + HZ) / 2;
 const HH = 11;
 /** Roof lights: tilted glass in the roof, two rows across the hall (see roof.ts). */
 const ROOF_LIGHTS = roofLights(WX, EX);
+setSkylights(ROOF_LIGHTS, HH, RL_W / 2, RL_D / 2);
 /** Highest a flying visitor goes: through the roof (hidden from above) and high enough to see the whole floor at once. */
 const WALK_MAX_ALT = 220;
 /** Above the roof, what is hung higher than this is hidden too (lamps, ducts, beams, signs), so the floor shows. */
@@ -179,6 +183,19 @@ const MISSORT = 0.002;
 /** Hub time: minutes per beat, and the time the simulation starts at. */
 const HUB_MIN_PER_BEAT = 0.25;
 const HUB_START = 18 * 60;
+/** The baked sun shadow is drawn again when the sun has moved this far (radians: patches creep, never jump). */
+const SUN_STEP = 0.004;
+/** The probes are baked again when the sun has moved this far (radians). */
+const GI_SUN_STEP = 0.07;
+/** Probe spacing (metres) and how much of the hemisphere light their bounce light replaces. */
+const GI_STEP_M = 6;
+const GI_AMOUNT = 0.9;
+/** The light from all round while the probes take their pictures (see `SUN.uAmb`). */
+const GI_AMBIENT = 0.25;
+/** The Day sun's strength at noon (the key light). */
+const DAY_SUN = 7;
+/** The layer of what the probes see (see markProbeLayer). */
+const PROBE_LAYER = 6;
 const hhmmOf = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(Math.floor(m % 60)).padStart(2, '0')}`;
 /** Gap between parcels banked up on a belt or table (metres). */
 const GAP = 0.06;
@@ -2048,6 +2065,8 @@ export class Sorter implements Scene3D {
     const warp = this.shift ? this.shift.warp : 1;
     const dt = real * warp;
     this.time += real;
+    // (The light probes' pictures from the last frame, read back while the GPU is idle.)
+    this.probes?.collect(this.renderer);
     // Beat clock: follow the music's beats; on a jump, move forward to the same phase.
     const prev = this.bt;
     const prevM = this.mbt;
@@ -2158,6 +2177,7 @@ export class Sorter implements Scene3D {
     this.xmas?.update(lbt, 1 - this.day, this.kick);
     this.crowd.update(real, lbt, { kick: this.kick, snare: this.snare, hat: this.hat, energy: i.energy, cols: this.cols, dayShown: !!this.dayShown, camera: this.camera, far: 18 * this.lodScale });
     this.roof.update(lbt, this.day, this.camera);
+    this.updateSun(lbt);
     this.party.update(real, lbt, { kick: this.kick, snare: this.snare, hat: this.hat, energy: i.energy, bar, cols: this.cols, dayShown: !!this.dayShown });
     const bots = this.floor.fleet.bots;
     this.screens.updateMap(this.time, this.mapData(), this.camera.position.distanceTo(this.t.set(-48, 2.7, 21.5)) < 14);
@@ -2195,6 +2215,7 @@ export class Sorter implements Scene3D {
     this.ink.focus = this.camera.position.distanceTo(this.look);
     this.batcher.update();
     this.composer.render(real);
+    this.bakeProbes(real);
   }
 
   // ---------- music events ----------
@@ -2375,9 +2396,9 @@ export class Sorter implements Scene3D {
     sun.castShadow = on;
     const sc = sun.shadow.camera;
     if (mode === 'baked') {
-      // The whole hall from a fixed sun (high in the south-east, as in the live mode).
-      sun.target.position.set(HCX, 0, HZC);
-      sun.position.set(HCX + 50, 90, HZC + 60);
+      // The whole hall from the moving sun (see aimSun).
+      this.aimSun();
+      this.sunBaked.copy(this.sun.dir);
       sc.left = sc.bottom = -115;
       sc.right = sc.top = 115;
       sc.near = 1;
@@ -2386,8 +2407,18 @@ export class Sorter implements Scene3D {
       sun.shadow.mapSize.setScalar(2048);
       sun.shadow.normalBias = 0.06;
       sun.shadow.bias = -0.0004;
+      // Soft edges to the sun patches (a penumbra that grows with the height of what casts it).
+      sun.shadow.radius = SOFT_SUN_RADIUS;
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
+      // Everything lit catches the sun shadow here, also what was added after setupShadows
+      // (walkways, the Day hall's details): otherwise it would be in full sun under the roof.
+      this.scene.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh || m.receiveShadow || !(m.material instanceof THREE.MeshStandardMaterial)) return;
+        m.receiveShadow = true;
+        this.sunReceivers.push(m);
+      });
       for (const m of this.movers ?? []) m.castShadow = false;
       if (!this.movers) this.watchMovers();
     } else {
@@ -2398,7 +2429,10 @@ export class Sorter implements Scene3D {
       sun.shadow.mapSize.setScalar(2048);
       sun.shadow.normalBias = 0.03;
       sun.shadow.bias = -0.0006;
+      sun.shadow.radius = 1;
       this.renderer.shadowMap.autoUpdate = true;
+      for (const m of this.sunReceivers) m.receiveShadow = false;
+      this.sunReceivers = [];
       for (const m of this.movers ?? []) m.castShadow = true;
     }
     sc.updateProjectionMatrix();
@@ -2443,9 +2477,12 @@ export class Sorter implements Scene3D {
       this.nextBake = this.time + 30;
       // Now that it is known what stands still: the shade round it (a few frames later, once the shadow is drawn).
       if (aoOptions.on && !this.aoBaked) this.aoDue = this.time + 0.3;
-    } else if (!w && this.time >= this.nextBake) {
+    } else if (!w && !this.aboveRoof && (this.time >= this.nextBake || this.sun.dir.angleTo(this.sunBaked) > SUN_STEP)) {
+      // Again now and then (doors, trucks), and whenever the sun has moved a little (its patches
+      // then creep a few centimetres: too little to see it jump).
       this.renderer.shadowMap.needsUpdate = true;
       this.nextBake = this.time + 30;
+      this.sunBaked.copy(this.sun.dir);
     }
     // Something that stood still when the shade was worked out has moved since: once more without it
     // (at most every 20 s; it is left out for good, so this dies down after the first minutes).
@@ -2478,6 +2515,206 @@ export class Sorter implements Scene3D {
       });
       back();
     }
+  }
+
+  // ---------- the Day sun (sunlight.ts) and its bounce light (probes.ts) ----------
+
+  /** Where the sun stands now (Day), and where it stood for the last baked shadow and probe bake. */
+  private sun: Sun = sunAt(12);
+  private sunBaked = new THREE.Vector3();
+  private giSun = new THREE.Vector3();
+  private giDue = 0;
+  private shafts: THREE.Mesh | null = null;
+  private probes: ProbeBaker | null = null;
+  private sunAimed = false;
+  /** Meshes that only catch the sun shadow while it is baked (see updateShadows). */
+  private sunReceivers: THREE.Mesh[] = [];
+  /** What moves, for its long shadow in a sun patch (see sunShadows.ts); added by `blobUnder`. */
+  private sunCasters: SunCaster[] = [];
+  private moverShadows: MoverShadows | null = null;
+  private patches = ROOF_LIGHTS.map((l) => ({ x: l.x, z: l.z }));
+
+  /**
+   * Per frame: the sun's place on the hub clock, its colour and strength, the light shafts' slant
+   * and how much each roof light's sun is dimmed by passing clouds. Only in Day; Minimal and
+   * Night keep their fixed key light.
+   */
+  private updateSun(lbt: number): void {
+    const on = this.real && this.dayShown === true;
+    SUN.uSunOn.value = on ? 1 : 0;
+    this.roof.parallax = on;
+    if (!on) {
+      if (this.moverShadows) this.moverShadows.mesh.count = 0;
+      if (this.sunAimed && this.shadowMode !== 'live') {
+        // The other looks' fixed key light, as it was built.
+        this.keyLight.position.set(-10, 20, 8);
+        this.keyLight.target.position.set(0, 0, 0);
+        this.keyLight.updateMatrixWorld();
+        this.keyLight.target.updateMatrixWorld();
+      }
+      this.sunAimed = false;
+      return;
+    }
+    sunAt(sunHour(this.bt * HUB_MIN_PER_BEAT), this.sun);
+    const d = this.sun.dir;
+    SUN.uSunUp.value.copy(d);
+    SUN.uShift.value.set(-d.x / d.y, -d.z / d.y).multiplyScalar(HH);
+    SUN.uShaft.value = 0.18 * this.sun.power;
+    const t = skyTime(lbt);
+    const dim = SUN.uSkyDim.value;
+    let sum = 0;
+    for (const l of ROOF_LIGHTS) {
+      // A thick cloud leaves about a fifth of the sun (the sky's own light still comes in).
+      const v = 1 - 0.8 * cloudOver(l.x, l.z, d, t);
+      dim[skyIndex(l.x, l.z)] = v;
+      sum += v;
+    }
+    SUN.uSkyMean.value = sum / ROOF_LIGHTS.length;
+    this.keyLight.color.setHex(0xb0b8ff).lerp(this.sun.colour, this.day);
+    // (Brighter than the drawn day's key light: under the roof only the sun patches get it.)
+    this.keyLight.intensity = 0.3 + DAY_SUN * this.day * this.sun.power;
+    if (this.shadowMode !== 'live') this.aimSun();
+    // Where the sun patches lie on the floor now, and the long shadows of what moves in them.
+    const sh = SUN.uShift.value;
+    ROOF_LIGHTS.forEach((l, i) => this.patches[i]!.x = l.x + sh.x);
+    ROOF_LIGHTS.forEach((l, i) => this.patches[i]!.z = l.z + sh.y);
+    if (this.shadowMode === 'baked') {
+      if (!this.moverShadows) {
+        this.moverShadows = new MoverShadows();
+        this.scene.add(this.moverShadows.mesh);
+      }
+      this.moverShadows.update(this.sunCasters, true, this.patches, RL_W / 2, RL_D / 2, d, this.sun.power);
+    } else if (this.moverShadows) this.moverShadows.mesh.count = 0;
+  }
+
+  /** Points the key light (and its baked shadow box) at the hall from the sun. */
+  private aimSun(): void {
+    this.sunAimed = true;
+    const k = this.keyLight;
+    k.target.position.set(HCX, 0, HZC);
+    k.position.copy(k.target.position).addScaledVector(this.sun.dir, 130);
+    k.target.updateMatrixWorld();
+    k.updateMatrixWorld();
+  }
+
+  /**
+   * After the frame: the bounce light. Once the baked sun shadow is drawn (and it is known what
+   * moves), a grid of probes takes its pictures a few at a time (a time budget per frame), and
+   * again whenever the sun has moved a few degrees; each new bake fades in over the old one.
+   * Day on quality normal and up; `?gi=0` leaves it out.
+   */
+  private bakeProbes(dt: number): void {
+    const want = sunOptions.gi && this.real && this.dayShown === true && this.shadowMode === 'baked' && this.movers !== null && !this.moverWatch;
+    const goal = want && this.probes?.ready ? GI_AMOUNT : 0;
+    SUN.uGi.value += (goal - SUN.uGi.value) * Math.min(1, dt * 0.7);
+    if (SUN.uGi.value < 0.002 && goal === 0) SUN.uGi.value = 0;
+    if (!want) return;
+    if (!this.probes) {
+      const step = GI_STEP_M;
+      const x0 = WX + step / 2;
+      const z0 = WING.z0 + step / 2;
+      const nx = Math.floor((EX - x0) / step) + 1;
+      const nz = Math.floor((HZ - z0) / step) + 1;
+      const inside = (x: number, z: number) => {
+        const [ix, iz] = inHall(x, z, 0.5);
+        return ix === x && iz === z;
+      };
+      this.probes = new ProbeBaker({ x0, z0, step, nx, nz, ys: [1.2, 5], inside });
+      SUN.uGiMap.value = this.probes.texture;
+      SUN.uGiBox.value.set(x0, z0, 1 / step, 1 / step);
+      SUN.uGiN.value.set(nx, nz);
+      SUN.uGiY.value.set(1.2, 5);
+      this.markProbeLayer();
+      // (A moment after the shadow is first drawn.)
+      this.giDue = this.time + 1;
+    }
+    const p = this.probes;
+    p.update(dt);
+    if (!p.baking) {
+      if (this.time < this.giDue) return;
+      if (p.ready && this.sun.dir.angleTo(this.giSun) < GI_SUN_STEP) return;
+      this.giSun.copy(this.sun.dir);
+      p.start(performance.now());
+    }
+    // (Not above the roof, where the roof is hidden; not while the sun shadow waits to be drawn.)
+    if (this.aboveRoof || this.renderer.shadowMap.needsUpdate) return;
+    const done = p.step(this.renderer, this.scene, this.probeLayers, this.probeHooks(), this.quality === 'high' ? 4 : 2.5, performance.now());
+    if (done && p.last) {
+      const l = p.last;
+      console.info(`light probes: ${l.probes} baked in ${(l.wall / 1000).toFixed(1)} s over ${l.frames} frames, ${l.work.toFixed(0)} ms of work, longest frame ${l.longest.toFixed(1)} ms`);
+    }
+  }
+
+  /**
+   * What the probes see: only what stands still and is big enough to matter for the bounce light
+   * (instanced batches count as big), on a layer of its own, so each of their pictures costs far
+   * fewer draw calls than a view of the hall.
+   */
+  private markProbeLayer(): void {
+    const movers = new Set<THREE.Object3D>(this.movers ?? []);
+    const s = new THREE.Vector3();
+    this.scene.traverse((o) => {
+      // (Every light too: lights are picked by layer as well, and a different set of lights
+      // would compile every material again.)
+      if ((o as THREE.Light).isLight) return o.layers.enable(PROBE_LAYER);
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || movers.has(m) || (m as THREE.SkinnedMesh).isSkinnedMesh) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      if (mats.some((x) => x.blending === THREE.AdditiveBlending)) return;
+      if (!(m as THREE.InstancedMesh).isInstancedMesh) {
+        const g = m.geometry;
+        if (!g.boundingSphere) g.computeBoundingSphere();
+        m.getWorldScale(s);
+        if ((g.boundingSphere?.radius ?? 0) * Math.max(s.x, s.y, s.z) < 0.35) return;
+      }
+      m.layers.enable(PROBE_LAYER);
+    });
+    this.probeLayers.set(PROBE_LAYER);
+  }
+  private probeLayers = new THREE.Layers();
+
+  /**
+   * Round each probe picture: the sky round the probe (smaller, inside the pictures' range), no
+   * light shafts (a trick for the eye), no bounce light from the last bake (no feedback) and the
+   * light from all round turned down (GI_AMBIENT: see `SUN.uAmb`).
+   */
+  private probeHooks(): { before: (pos: THREE.Vector3) => void; after: () => void } {
+    const gi = SUN.uGi.value;
+    return {
+      before: (pos) => {
+        this.roof.skyAt(pos, 0.3);
+        if (this.shafts) this.shafts.visible = false;
+        SUN.uGi.value = 0;
+        SUN.uAmb.value = GI_AMBIENT;
+      },
+      after: () => {
+        this.roof.skyAt(this.camera.position);
+        if (this.shafts) this.shafts.visible = true;
+        SUN.uGi.value = gi;
+        SUN.uAmb.value = 1;
+      },
+    };
+  }
+
+  /** The Day sun's shared uniforms (for the console: e.g. `sunUniforms.uGi.value = 0` to compare). */
+  get sunUniforms(): typeof SUN {
+    return SUN;
+  }
+
+  /**
+   * For the console and the screenshot script: finish the probe bake under way now, in one go
+   * (a long frame; normally it is spread over many). Returns its timing, or null if none runs.
+   */
+  bakeLightNow(): ProbeBaker['last'] {
+    const p = this.probes;
+    if (!p || this.aboveRoof) return null;
+    if (!p.baking) p.start(performance.now());
+    const hooks = this.probeHooks();
+    while (!p.step(this.renderer, this.scene, this.probeLayers, hooks, 1e9, performance.now()));
+    this.giSun.copy(this.sun.dir);
+    p.update(100);
+    SUN.uGi.value = GI_AMOUNT;
+    return p.last;
   }
 
   /** Belt speed, as a multiple of 2 m per beat (3.3 m/s at 100 BPM). */
@@ -4671,6 +4908,7 @@ export class Sorter implements Scene3D {
   /** A soft contact shadow that moves with an object (a child at floor level). */
   blobUnder(obj: THREE.Object3D, w: number, d: number): void {
     this.mobile.add(obj);
+    this.sunCasters.push({ obj, w, d });
     const p = this.batcher.add(this.blobGeo, this.blobMaterial(), obj, undefined, true);
     p.scale.set(w, 1, d);
     p.position.y = 0.03;
@@ -4703,6 +4941,7 @@ export class Sorter implements Scene3D {
     toonify(m);
     if (bevelOptions.on) bevel(m);
     if (aoOptions.on) groundAo(m);
+    sunlit(m);
     // Safety yellow is the paint that takes the knocks (realistic day only).
     if (day === 0xf2c200) wear(m);
     return m;
@@ -4714,6 +4953,7 @@ export class Sorter implements Scene3D {
       toonify(m);
       if (bevelOptions.on) bevel(m);
       if (aoOptions.on) groundAo(m);
+      sunlit(m);
       // One colour in every look; the realistic day may still re-colour it (REAL_PALETTE).
       const pal = REAL_PALETTE.get(color);
       if (pal) this.plain.push({ m, c: new THREE.Color(color), r: rough, mt: metal, pal: new THREE.Color(pal.c), pr: pal.rough ?? rough, pm: pal.metal ?? metal });
@@ -6302,11 +6542,14 @@ export class Sorter implements Scene3D {
     add(ceil);
     // The hall's own surfaces take the baked shade too.
     if (aoOptions.on) for (const m of [floorMat, wallMat, westMat, sideMat]) groundAo(m);
+    // ...and the moving sun's clouds and the probes' bounce light.
+    for (const m of [floorMat, wallMat, westMat, sideMat, ceilMat]) sunlit(m);
     this.buildWing(floorMat, wallMat, ceilMat, add, westMat);
     {
-      const shafts = lightShafts(ROOF_LIGHTS, HH, this.keyLight.position.clone().sub(this.keyLight.target.position));
+      const shafts = lightShafts(ROOF_LIGHTS, HH, { shift: SUN.uShift, strength: SUN.uShaft, dim: SUN.uSkyDim, index: skyIndex });
       shafts.userData.hideAbove = true;
       add(shafts);
+      this.shafts = shafts;
     }
     // The LED fixtures' light on the floor (they hang every 10 m in four rows; see buildDay).
     const spots: [number, number][] = [];
