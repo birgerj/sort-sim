@@ -12,7 +12,9 @@
  *   night=party|calm|dark  what the night shows (Night effects panel; remembered otherwise)
  *   start=game             with mute=1 (no start card): open the planning game
  *   quality=low|normal|high  render quality (high: ambient occlusion, sun shadows,
- *                            glossy night floor, depth of field; pixel ratio 1 / 1.5 / 2)
+ *                            glossy night floor; pixel ratio 1 / 1.5 / 2)
+ *   dynres=0               no dynamic resolution (normal and high draw with fewer pixels,
+ *                            down to 3/4 of the pixel ratio, while frames take longer than 1/60 s)
  */
 import { COUNTRIES, COUNTRY, setCountry } from './sim/countries';
 import { setTrophies, setXmas } from './sim/season';
@@ -34,6 +36,7 @@ import { plannerView, shiftHud } from './ui/shifts/planner/index';
 import { LEVELS, LocalScoreService } from './shifts/model/index';
 import { createDirector } from './scene/director';
 import { ANTICS } from './scene/antics';
+import { DynRes } from './scene/dynRes';
 
 const q = new URLSearchParams(location.search);
 // First of all: is there a new version? (Offered at the top of the start card as soon as it is found.)
@@ -226,14 +229,24 @@ hud.appGroup.prepend(pwa.install, pwa.fullscreen);
 const ql = q.get('quality');
 if (ql === 'low' || ql === 'normal' || ql === 'high') settings.quality = ql;
 else if (ql === 'ultra') settings.quality = 'high'; // (old links)
+// Dynamic resolution (dynRes.ts): on normal and high only (low is already at pixel ratio 1).
+const dynres = q.get('dynres') !== '0' ? new DynRes() : null;
 const resize = () => {
   const dpr = window.devicePixelRatio || 1;
   const ratio = Math.min(dpr, { low: 1, normal: 1.5, high: 2 }[settings.quality]);
-  scene.resize(window.innerWidth, window.innerHeight, ratio);
+  const k = dynres && settings.quality !== 'low' ? dynres.scale : 1;
+  scene.resize(window.innerWidth, window.innerHeight, ratio * k);
+};
+/** Time of the last drawn frame, for the dynamic resolution (0: none yet, or not drawn since). */
+let lastDrawn = 0;
+const drawn = (now: number) => {
+  if (dynres && settings.quality !== 'low' && lastDrawn > 0 && dynres.frame((now - lastDrawn) / 1000)) resize();
+  lastDrawn = now;
 };
 scene.setQuality(settings.quality);
 hudQuality = () => {
   scene.setQuality(settings.quality);
+  dynres?.reset();
   resize();
 };
 window.addEventListener('resize', resize);
@@ -265,9 +278,11 @@ function frame(now: number): void {
   // (Behind the result the hall is in view and the camera flies on: that one is drawn.)
   if (shifts && !shifts.root.hidden && !shifts.root.classList.contains('sh-root--live') && !shifts.root.classList.contains('sh-root--hall')) {
     f.notes.length = 0;
+    lastDrawn = 0;
     requestAnimationFrame(frame);
     return;
   }
+  drawn(now);
   if (music.paused) {
     f.notes.length = 0;
     // The hall stands still, but you can still walk, fly and look around.

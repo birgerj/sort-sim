@@ -51,7 +51,7 @@ try {
     for (const lv of levels) {
       for (const time of times) {
         const tag = `level${lv}-${size}-${time}`;
-        await page.goto(`http://localhost:${PORT}/?ui=0&country=nl&time=${time}&dept=docks`);
+        await page.goto(`http://localhost:${PORT}/?ui=0&dynres=0&country=nl&time=${time}&dept=docks`);
         await page.waitForFunction(() => 'sortsim' in window && !document.getElementById('loading'), null, { timeout: 300000 });
         await page.waitForTimeout(3000);
         const shot = async (label) => {

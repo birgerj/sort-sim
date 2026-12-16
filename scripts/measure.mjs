@@ -6,11 +6,13 @@
 // Per frame it counts every draw (renderBufferDirect) with the pass it belongs to
 // (scene, ink, ao, shadow, other) and the object's owner (its nearest named ancestor),
 // and times the scene update apart from the drawing. Writes measure/<quality>.json.
+// (Dynamic resolution is off, `dynres=0`, so every run draws the same number of pixels.
+// MEASURE_PORT sets the preview server's port, SHOTS_PORT the screenshot script's.)
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright';
 
-const PORT = 4181;
+const PORT = Number(process.env.MEASURE_PORT ?? 4181);
 const only = process.argv.slice(2);
 const looks = (process.env.MEASURE_LOOKS ?? 'minimal,real,night').split(',');
 const quality = process.env.MEASURE_QUALITY ?? 'normal';
@@ -36,7 +38,7 @@ try {
       if (d.when === 'night' && look !== 'night') continue;
       const time = look === 'night' ? 'night' : 'day';
       const lk = look === 'real' ? 'real' : 'minimal';
-      await page.goto(`${base}?ui=0&mute=1&time=${time}&look=${lk}&quality=${quality}&dept=${encodeURIComponent(d.id)}`);
+      await page.goto(`${base}?ui=0&mute=1&dynres=0&time=${time}&look=${lk}&quality=${quality}&dept=${encodeURIComponent(d.id)}`);
       await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 240000 });
       await page.waitForTimeout(WAIT_MS);
       const r = await page.evaluate(async (FRAMES) => {
@@ -113,7 +115,7 @@ try {
         const smRender = sm.render.bind(sm);
         sm.render = (...a) => { const p = pass; pass = 'shadow'; try { return smRender(...a); } finally { pass = p; } };
         const comp = s.composer;
-        const named = new Map([[s.gtao, 'ao'], [s.ink, 'ink'], [s.bloom, 'bloom'], [s.bokeh, 'bokeh'], [s.grade, 'grade'], [s.smaa, 'smaa']]);
+        const named = new Map([[s.gtao, 'ao'], [s.ink, 'ink'], [s.bloom, 'bloom'], [s.finish, 'finish'], [s.smaa, 'smaa']]);
         comp.passes.forEach((p, i) => {
           const label = i === 0 ? 'scene' : named.get(p) ?? `pass${i}`;
           const pr = p.render.bind(p);

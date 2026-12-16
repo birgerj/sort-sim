@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { chromium } from 'playwright';
 
-const PORT = 4179;
+const PORT = Number(process.env.SHOTS_PORT ?? 4179);
 const WAIT_MS = Number(process.env.SHOTS_WAIT ?? 7000);
 const only = process.argv.slice(2);
 const times = process.env.SHOTS_TIME ? [process.env.SHOTS_TIME] : ['day', 'night'];
@@ -35,7 +35,7 @@ try {
   for (const d of depts) {
     if (only.length && !only.includes(d.id)) continue;
     for (const time of times) {
-      await page.goto(`${base}?ui=0&time=${time}${look}${quality}&dept=${encodeURIComponent(d.id)}`);
+      await page.goto(`${base}?ui=0&dynres=0&time=${time}${look}${quality}&dept=${encodeURIComponent(d.id)}`);
       // (The loading screen stays up until the hall has been drawn once.)
       await page.waitForFunction(() => !document.getElementById('loading'), null, { timeout: 180000 });
       await page.waitForTimeout(WAIT_MS);
