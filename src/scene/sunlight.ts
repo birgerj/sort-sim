@@ -186,6 +186,10 @@ export const SUN = {
   uSkyDim: { value: new Array<number>(MAX_SKY).fill(1) },
   /** The same over all of them (for the sun that falls in anywhere else). */
   uSkyMean: { value: 1 },
+  /** The hall's floor plan (x0, x1, z0, z1) and its wing's; outside them the sun is `uOutside` of its strength. */
+  uHall: { value: new THREE.Vector4(-1e4, 1e4, -1e4, 1e4) },
+  uWing: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uOutside: { value: 1 },
   /** Light shafts: how far the foot of a shaft lies from under its roof light (x, z). */
   uShift: { value: new THREE.Vector2() },
   /** Light shafts: brightness (follows the sun's power and the look). */
@@ -244,6 +248,9 @@ uniform vec2 uSkyZ;
 uniform vec2 uSkyHalf;
 uniform float uSkyDim[${MAX_SKY}];
 uniform float uSkyMean;
+uniform vec4 uHall;
+uniform vec4 uWing;
+uniform float uOutside;
 uniform float uGi;
 uniform float uAmb;
 uniform highp sampler3D uGiMap;
@@ -256,6 +263,11 @@ varying vec3 vSunW;
 // The sun through the roof light above this spot: dimmed by the cloud over that roof light.
 float sunDim() {
   if (uSunOn < 0.5) return 1.0;
+  // Outside the hall (trailers, the yard through a door): the sun at the old, gentler strength,
+  // since what shades a trailer's inside (its own roof) moves and is not in the baked shadow.
+  vec2 w = vSunW.xz;
+  bool inHall = (w.x > uHall.x && w.x < uHall.y && w.y > uHall.z && w.y < uHall.w) || (w.x > uWing.x && w.x < uWing.y && w.y > uWing.z && w.y < uWing.w);
+  if (!inHall) return uOutside;
   vec2 q = vSunW.xz + uSunUp.xz / max(uSunUp.y, 0.05) * (uRoofY - vSunW.y);
   float row = q.y > uSky.z ? 1.0 : 0.0;
   float fi = clamp(floor((q.x - uSky.x) / uSky.y + 0.5), 0.0, uSky.w - 1.0);
@@ -305,7 +317,7 @@ void giApply(inout vec3 irr, inout vec3 ibl, vec3 nView) {
   if (uGi < 0.001) return;
   vec3 n = inverseTransformDirection(nView, viewMatrix);
   vec3 ref = shEval(uGiRef[0], uGiRef[1], uGiRef[2], uGiRef[3], uGiRef[4], uGiRef[5], uGiRef[6], uGiRef[7], uGiRef[8], n);
-  vec3 k = clamp(giIrr(n) / max(ref, vec3(1e-3)), 0.2, 4.0);
+  vec3 k = clamp(giIrr(n) / max(ref, vec3(1e-3)), 0.45, 2.5);
   k = mix(vec3(1.0), k, uGi);
   irr *= k;
   ibl *= k;

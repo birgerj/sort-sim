@@ -186,12 +186,12 @@ const HUB_START = 18 * 60;
 /** The baked sun shadow is drawn again when the sun has moved this far (radians: patches creep, never jump). */
 const SUN_STEP = 0.004;
 /** The probes are baked again when the sun has moved this far (radians). */
-const GI_SUN_STEP = 0.07;
+const GI_SUN_STEP = 0.14;
 /** Probe spacing (metres) and how much of the hemisphere light their bounce light replaces. */
 const GI_STEP_M = 6;
-const GI_AMOUNT = 0.9;
+const GI_AMOUNT = 0.8;
 /** The light from all round while the probes take their pictures (see `SUN.uAmb`). */
-const GI_AMBIENT = 0.25;
+const GI_AMBIENT = 0.4;
 /** The Day sun's strength at noon (the key light). */
 const DAY_SUN = 7;
 /** The layer of what the probes see (see markProbeLayer). */
@@ -256,6 +256,10 @@ const COLUMNS = Array.from({ length: Math.floor((EX - 6 - (WX + 19)) / 24) + 1 }
  * over the lanes so the lanes run out alike on both sides (the middle one straight on). The old north wall is open there.
  */
 const WING = { x0: WX, x1: -22.2, z0: -54 };
+// Where the Day sun counts as inside (sunDim in sunlight.ts); half a metre into the walls, so
+// their inner faces count as inside.
+SUN.uHall.value.set(WX - 0.5, EX + 0.5, NZ - 0.5, HZ + 0.5);
+SUN.uWing.value.set(WING.x0 - 0.5, WING.x1 + 0.5, WING.z0 - 0.5, NZ + 0.5);
 // (3.95 m apart: the ten fit between the hall's west wall, which runs straight on, and centred over the lanes.)
 const INBOUND_DOORS = Array.from({ length: 10 }, (_, i) => -59.98 + 3.95 * i);
 /**
@@ -2573,6 +2577,8 @@ export class Sorter implements Scene3D {
     this.keyLight.color.setHex(0xb0b8ff).lerp(this.sun.colour, this.day);
     // (Brighter than the drawn day's key light: under the roof only the sun patches get it.)
     this.keyLight.intensity = 0.3 + DAY_SUN * this.day * this.sun.power;
+    // Outside the hall, about the key light's old strength (see sunDim in sunlight.ts).
+    SUN.uOutside.value = 1.8 / (0.3 + DAY_SUN * this.sun.power);
     if (this.shadowMode !== 'live') this.aimSun();
     // Where the sun patches lie on the floor now, and the long shadows of what moves in them.
     const sh = SUN.uShift.value;
@@ -2638,7 +2644,7 @@ export class Sorter implements Scene3D {
     }
     // (Not above the roof, where the roof is hidden; not while the sun shadow waits to be drawn.)
     if (this.aboveRoof || this.renderer.shadowMap.needsUpdate) return;
-    const done = p.step(this.renderer, this.scene, this.probeLayers, this.probeHooks(), this.quality === 'high' ? 4 : 2.5, performance.now());
+    const done = p.step(this.renderer, this.scene, this.probeLayers, this.probeHooks(), this.quality === 'high' ? 3 : 1.5, performance.now());
     if (done && p.last) {
       const l = p.last;
       console.info(`light probes: ${l.probes} baked in ${(l.wall / 1000).toFixed(1)} s over ${l.frames} frames, ${l.work.toFixed(0)} ms of work, longest frame ${l.longest.toFixed(1)} ms`);
@@ -2694,6 +2700,11 @@ export class Sorter implements Scene3D {
         SUN.uAmb.value = 1;
       },
     };
+  }
+
+  /** Holds the Day sun at an hour (as `?sun=`), or lets it move again (null). For the console. */
+  setSun(hour: number | null): void {
+    sunOptions.hour = hour;
   }
 
   /** The Day sun's shared uniforms (for the console: e.g. `sunUniforms.uGi.value = 0` to compare). */
