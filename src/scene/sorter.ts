@@ -4953,7 +4953,6 @@ export class Sorter implements Scene3D {
       this.put(im, only);
     }
     this.boxes.clear();
-    this.flushBlobs();
   }
 
   /** The chutes' signal towers (stackLights.ts), and which towers belong to which chute. */
@@ -5042,7 +5041,6 @@ export class Sorter implements Scene3D {
 
   // ---------- contact shadows ----------
 
-  private blobs: [number, number, number, number, number][] = [];
   private blobMat: THREE.MeshBasicMaterial | null = null;
   private blobGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 
@@ -5051,11 +5049,6 @@ export class Sorter implements Scene3D {
       this.blobMat = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: blobTexture(), transparent: true, opacity: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 });
     }
     return this.blobMat;
-  }
-
-  /** A soft contact shadow on the floor (static). */
-  blob(x: number, z: number, w: number, d: number, ry = 0): void {
-    this.blobs.push([x, z, w, d, ry]);
   }
 
   /** A soft contact shadow that moves with an object (a child at floor level). */
@@ -5070,22 +5063,6 @@ export class Sorter implements Scene3D {
   /** An instanced part of a repeated model (see Batcher). */
   batch(geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D, color?: THREE.ColorRepresentation): THREE.Object3D {
     return this.batcher.add(geo, mat, parent, color);
-  }
-
-  private flushBlobs(): void {
-    if (!this.blobs.length) return;
-    const im = new THREE.InstancedMesh(this.blobGeo, this.blobMaterial(), this.blobs.length);
-    this.blobs.forEach(([x, z, w, d, ry], k) => {
-      this.o.position.set(x, 0.028, z);
-      this.o.rotation.set(0, ry, 0);
-      this.o.scale.set(w, 1, d);
-      this.o.updateMatrix();
-      im.setMatrixAt(k, this.o.matrix);
-    });
-    im.renderOrder = -1;
-    im.userData.noInk = true;
-    this.put(im);
-    this.blobs = [];
   }
 
   /** A material that takes another colour (and a matte finish) by day. */
@@ -5594,7 +5571,6 @@ export class Sorter implements Scene3D {
     const stack = (x: number, z: number) => {
       const h = rnd(0.8, 2);
       this.box('pal', pal, x, 0.07, z, 1.2, 0.14, 1);
-      this.blob(x, z, 1.8, 1.6);
       this.box('wrap', wrap, x, 0.14 + h / 2, z, 1.15, h, 0.95);
     };
     // (North wall east of x 12: truck docks; south wall east of x −8: box forklift aisle.)
@@ -5817,7 +5793,6 @@ export class Sorter implements Scene3D {
     const trim = this.std(0x22252b, 0.5, 0.5, DAY.purple);
     const dark = this.std(0x1b1c20, 0.6, 0.4, 0x3a3d44);
     this.outline(this.mesh(new RoundedBoxGeometry(W, H, D, 3, 0.12), wall, cx, H / 2, cz), 0.03);
-    this.blob(cx, cz, W + 2, D + 2);
     // Plinth and roof edge in the monitoring purple.
     this.box('roomtrim', trim, cx, 0.12, front - 0.01, W, 0.24, 0.04);
     this.box('roomtrim', trim, cx, H + 0.06, cz, W + 0.2, 0.12, D + 0.2);
@@ -6285,7 +6260,6 @@ export class Sorter implements Scene3D {
     }
     const curtain = new THREE.MeshBasicMaterial({ color: 0xff2a2a, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending });
     for (const z of [-0.5, 0.5]) add(new THREE.PlaneGeometry(W - 0.3, H - 0.5), curtain, 0, H / 2 - 0.35, z);
-    if (this.p.y < 1.5) this.blob(this.p.x, this.p.z, W + 1.2, D + 1.2, Math.atan2(this.t.x, this.t.z));
     // Legs down to the floor for raised tunnels.
     if (this.p.y > 0.8) {
       const leg = this.std(0x6b7280, 0.5, 0.7, DAY.orange);
@@ -6342,7 +6316,6 @@ export class Sorter implements Scene3D {
       const bm = this.mesh(mergeGeometries(braces)!, upr);
       void bm;
     }
-    this.blob((RACK_X0 + RACK_X1) / 2, 0, 3, zMax * 2 + 1.5);
     const guard = this.std(0x8a6e00, 0.6, 0.2, 0xf2c200);
     for (const z of [-zMax - 0.3, zMax + 0.3]) {
       this.box('rguard', guard, (RACK_X0 + RACK_X1) / 2, 0.3, z, 1.8, 0.6, 0.12);
@@ -6891,7 +6864,6 @@ export class Sorter implements Scene3D {
     const dx = -48;
     const dz = 20.6;
     this.box('mdesk', purple, dx, 1.2, dz, 3.2, 0.12, 1.6);
-    this.blob(dx, dz - 0.3, 4, 3);
     for (const sx of [-1.5, 1.5]) for (const sz of [-0.7, 0.7]) this.box('mdesk', purple, dx + sx, 0.6, dz + sz, 0.1, 1.2, 0.1);
     // One big video wall over the desk: a live plan of the hall (chutes, trucks, cleardowns, robots).
     const ink = this.std(0x1d1d1f, 0.5, 0.3, 0x1d1d1f);
@@ -7010,7 +6982,6 @@ export class Sorter implements Scene3D {
     this.realNormal(card, cardboardNormal(), 0.6);
     const black = this.std(0x1d1d1f, 0.6, 0.2);
     this.box('trolley', white, x, 0.32, z, 2.2, 0.08, 1.4);
-    this.blob(x, z, 2.8, 2.0);
     for (const sx of [-1.0, 1.0]) for (const sz of [-0.6, 0.6]) {
       this.box('caster', black, x + sx, 0.12, z + sz, 0.08, 0.2, 0.16);
       this.box('caster', white, x + sx, 0.25, z + sz, 0.14, 0.06, 0.14);

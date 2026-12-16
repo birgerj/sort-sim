@@ -648,7 +648,6 @@ export class Life {
       f.spots.visible = false;
     }
     k.box('chargesign', green, 108, 2.4, z - 0.02, 1.4, 0.4, 0.04);
-    k.blob(108, z - 0.2, 5, 1.4);
   }
 
   private buildSafety(): void {
@@ -719,7 +718,6 @@ export class Life {
     k.box('balerctl', dark, bx + 0.82, 1.2, bz - 1.1, 0.2, 0.4, 0.3);
     k.box('bale', card, bx + 0.2, 0.55, bz + 1.8, 1.1, 1.1, 0.8);
     for (const y of [0.25, 0.85]) k.box('balestrap', dark, bx + 0.2, y, bz + 1.8, 1.12, 0.03, 0.82);
-    k.blob(bx, bz + 0.6, 2.4, 3.6);
     // Wheelie bins: general, paper, plastic film.
     [0x3a3d44, 0x1755fe, 0x2fa58f].forEach((c, i) => {
       const m = k.std(0x2a2c31, 0.6, 0.1, c);
@@ -728,12 +726,10 @@ export class Life {
       k.box('binlid', m, -60.85, 1.2, z, 1.06, 0.07, 1.26);
       for (const dz of [-0.45, 0.45]) k.box('binwheel', dark, -61.2, 0.1, z + dz, 0.12, 0.2, 0.2);
     });
-    k.blob(-60.9, -2.85, 1.6, 4.4);
     // Stacks of empty pallets.
     const wood = k.std(0x8a6a44, 0.9, 0, 0xd8b080);
     for (const [px, pz, n] of [[-59.6, 29.5, 12], [-59.6, 31.6, 8], [-57.8, 31.6, 15]] as const) {
       for (let i = 0; i < n; i++) k.box('epal', wood, px, 0.07 + i * 0.145, pz, 1.2, 0.13, 1.0, undefined, (i % 3) * 0.02);
-      k.blob(px, pz, 1.8, 1.6);
     }
     // Vending machine next to the coffee machine.
     // (West of the walkway to the staff door.)
@@ -753,7 +749,6 @@ export class Life {
     const k = this.k;
     k.box('coffee', k.std(0x1d1d1f, 0.4, 0.4, 0x1d1d1f), -48.4, 0.9, 31.6, 0.7, 1.8, 0.6);
     k.box('coffeescreen', new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 0.8, 1.2) }), -48.4, 1.3, 31.28, 0.4, 0.25, 0.02);
-    k.blob(-48.4, 31.6, 1.2, 1.0);
   }
 
   private buildFloorNames(): void {

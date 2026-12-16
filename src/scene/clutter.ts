@@ -81,7 +81,6 @@ export class Clutter {
       k.box('cleg', steel, l.x, (TOP_Y - 0.04) / 2, l.z, 0.04, TOP_Y - 0.04, 0.04);
     }
     k.box('cshelf', shelf, x, 0.22, z, 0.56 * F, 0.03, 1.16 * F, undefined, yaw);
-    k.blob(x, z, 1.0 * F, 1.6 * F, yaw);
     // Under the top: a crate or a few flat boxes.
     const crate = this.kind('crate', () => new THREE.BoxGeometry(0.4, 0.22, 0.55).translate(0, 0.11, 0));
     if (r.next() < 0.6) this.add(crate, base, rnd(-0.05, 0.05), 0.24 - TOP_Y, rnd(-0.3, 0.3), pick([0x2c62c8, 0x2fa58f, 0x3a3d44]), rnd(-0.1, 0.1));

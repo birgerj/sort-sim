@@ -88,7 +88,6 @@ export class ManualSort {
     const bx1 = Math.max(BELT_X0, BELT_X1);
     for (let x = bx0 + 0.1; x < bx1; x += 0.22) k.box('mroll', roller, x, BELT_Y - 0.02, BELT_Z, 0.06, 0.05, 0.56);
     for (let x = bx0 + 0.4; x < bx1; x += 1.6) for (const dz of [-0.26, 0.26]) k.box('mleg', frame, x, (BELT_Y - 0.09) / 2, BELT_Z + dz, 0.06, BELT_Y - 0.09, 0.06);
-    k.blob(mid, BELT_Z, len + 0.6, 1.0);
     // Hopper: a sloped tray the robot tips into, with side walls.
     // (Its lip is just under the robots' deck, so parcels slide off the robot into it.)
     const hy = DECK_Y - 0.1;

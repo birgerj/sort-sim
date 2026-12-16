@@ -503,8 +503,6 @@ export class FaultCrew {
     k.box('cabinet', grey, cx, 0.9, cz - 0.05, 0.9, 1.8, 0.55);
     k.box('cabinetline', dark, cx, 0.9, cz + 0.225, 0.01, 1.7, 0.01);
     for (const sx of [-0.06, 0.06]) k.box('cabinetpull', dark, cx + sx, 1.0, cz + 0.235, 0.02, 0.18, 0.02);
-    k.blob(bx, cz, 2.4, 1.0);
-    k.blob(cx, cz - 0.05, 1.2, 0.8);
   }
 }
 

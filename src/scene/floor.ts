@@ -30,8 +30,7 @@ export interface FloorKit {
   inkify(m: THREE.Mesh, angle?: number): void;
   /** Day outline for rounded shapes. */
   outline(m: THREE.Mesh, width?: number): void;
-  /** Soft contact shadow on the floor, static or following an object. */
-  blob(x: number, z: number, w: number, d: number, ry?: number): void;
+  /** Soft contact shadow on the floor that follows a moving object. */
   blobUnder(obj: THREE.Object3D, w: number, d: number): void;
   /** Add an instanced part to a model (see Batcher): returns its proxy, attached to `parent`. */
   batch(geo: THREE.BufferGeometry, mat: THREE.Material, parent: THREE.Object3D, color?: THREE.ColorRepresentation): THREE.Object3D;
@@ -739,7 +738,6 @@ export class RobotFloor {
       for (const sx of [-0.5, 0.5]) for (let sz = z0 + 0.1; sz <= z1; sz += 1.5) k.box('stableleg', aluLeg, x + sx, (top - 0.14) / 2, sz, 0.06, top - 0.14, 0.06);
       for (let zz = z0 + 0.1; zz < z1; zz += 0.21) k.box('sroll', roller, x, top - 0.03, zz, 1.0, 0.06, 0.06);
       for (const sx of [-0.55, 0.55]) k.box('stable', alu, x + sx, top + 0.04, zc, 0.04, 0.12, STATION_TABLE);
-      k.blob(x, zc, 1.6, STATION_TABLE + 0.7);
       this.stations.push({ x, z: cellZ(0), projector: -1 });
     }
   }
@@ -1035,8 +1033,6 @@ export class RobotFloor {
     const yellow = k.std(0xa88400, 0.6, 0.2, 0xf2c200);
     const { x, z } = TABLE;
     k.box('table', yellow, x, 0.95, z, 4.4, 0.12, 2.0);
-    k.blob(x, z, 5.4, 2.8);
-    k.blob(x, z + 2.7, 5.2, 1.2);
     for (const sx of [-2.1, 2.1]) for (const sz of [-0.9, 0.9]) k.box('table', yellow, x + sx, 0.47, z + sz, 0.1, 0.95, 0.1);
     const stripe = tex(256, 16, (g) => {
       g.fillStyle = '#f2c200';

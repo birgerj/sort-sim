@@ -149,7 +149,6 @@ export class Inbound {
       k.box('telebelt', beltM, x, lay.beltY - 0.01, zb, 0.9, 0.02, TELESCOPE_BASE);
       for (const sx of [-0.5, 0.5]) k.box('telerail', noseM, x + sx, lay.beltY + 0.03, zb, 0.04, 0.06, TELESCOPE_BASE);
       k.box('telectl', noseM, x + 0.62, 0.95, wallZ + 1.1, 0.12, 0.3, 0.2);
-      k.blob(x, zb, 1.6, TELESCOPE_BASE + 0.4);
 
       const trailer = new THREE.Group();
       trailer.position.set(x, 0, wallZ - (L / 2 + 0.02));

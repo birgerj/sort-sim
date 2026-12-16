@@ -186,8 +186,9 @@ one `InstancedMesh` (`writeParcels`), with an inverted-hull outline by day.
   every `std()`/themed material has it; `TOON.value` follows the day amount.
   A material can take only part of it (`material.userData.toonK` 0…1, set
   before it first compiles; people use 0.45).
-- **Contact shadows:** `blob(x, z, w, d)` (static, batched) and
-  `blobUnder(object, w, d)` (moves with it).
+- **Contact shadows:** only under things that move: `blobUnder(object, w, d)` (moves with
+  it). Fixed things have none (the old oval `blob` under tables and machines is gone): the baked
+  shade and shadows ground them.
 - **Quality** (`setQuality`, HUD, `?quality=`), three steps: `low` (phones:
   pixel ratio 1, `LOD_SCALE` 0.6, outlines on single meshes to 55 m), `normal`
   (1.5, LOD 1, outlines to 90 m), `high` (2, LOD 1.4, outlines everywhere,

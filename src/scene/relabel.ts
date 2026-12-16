@@ -71,7 +71,6 @@ export class Relabel {
     k.box('rlstand', steel, px, 0.45, pz, 0.5, 0.9, 0.45);
     k.box('rlprinter', dark, px, 1.05, pz, 0.36, 0.28, 0.32);
     k.box('rllabel', k.std(0xdddddd, 0.5, 0.1, 0xffffff), px + 0.19, 1.02, pz, 0.01, 0.08, 0.14);
-    k.blob(e.x - 0.3, cz, 2.0, len + 0.6);
     // The worker stands on the table's east side (facing west, over it); prints at its far end.
     this.home = [e.x + 1.0, 0, e.z - 0.8];
     this.printAt = [e.x + 1.0, 0, e.z - len - 0.25];

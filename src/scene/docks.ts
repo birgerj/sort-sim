@@ -1735,7 +1735,6 @@ export class Docks {
       k.batch(geo.wheels, mats.wheel, g);
       if (i === 0) k.batch(this.cageMeshGeo, this.cageMeshMat(), g).position.y = 1.1;
     }
-    k.blob(at.x, at.z - 0.4, 1.8, 2.2);
   }
 
   /** Is this dock's picker (role 0) or loader (1) at work: a parcel in hand or a job planned? */

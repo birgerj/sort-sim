@@ -479,6 +479,5 @@ export class Canteen {
       const f = i / 4;
       k.box('stairpost', yellow, sx + 0.62, f * y + 0.5, foot + f * (b0 - foot), 0.04, 0.95, 0.04);
     }
-    k.blob(sx, foot - 0.6, 1.6, 1.4);
   }
 }
