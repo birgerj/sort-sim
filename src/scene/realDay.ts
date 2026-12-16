@@ -261,7 +261,9 @@ export function lightShafts(lights: RoofLight[], roofY: number, sun: ShaftSun): 
       void main() {
         // Soft at the sides of each face, strongest under the roof, gone at the floor; dimmed by
         // a cloud over its roof light.
-        float side = sin(3.14159 * vUv.x) * sin(3.14159 * clamp(vUv.y, 0.0, 1.0) * 0.999 + 0.0005);
+        // (Clamped: at a face's edge the sines can come out a hair below zero, and pow() of a
+        // negative number is NaN, which some phone GPUs draw as black lines along the edges.)
+        float side = max(sin(3.14159 * vUv.x) * sin(3.14159 * clamp(vUv.y, 0.0, 1.0) * 0.999 + 0.0005), 0.0);
         float a = uStrength * vDim * vDim * pow(side, 1.5) * smoothstep(0.0, 0.7, vH) * (0.35 + 0.65 * vH);
         gl_FragColor = vec4(uCol * a, 1.0);
       }`,
@@ -287,12 +289,12 @@ export interface ShaftSun {
   index: (x: number, z: number) => number;
 }
 
-/** Merge non-indexed-compatible box geometries (position, uv, h) into one. */
+/** Merge non-indexed-compatible box geometries (position, uv, h, li) into one. */
 function mergeSimple(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const parts = geos.map((g) => g.toNonIndexed());
   const total = parts.reduce((a, g) => a + g.attributes.position!.count, 0);
   const out = new THREE.BufferGeometry();
-  for (const [name, size] of [['position', 3], ['uv', 2], ['h', 1]] as const) {
+  for (const [name, size] of [['position', 3], ['uv', 2], ['h', 1], ['li', 1]] as const) {
     const arr = new Float32Array(total * size);
     let o = 0;
     for (const g of parts) {
