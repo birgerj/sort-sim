@@ -472,7 +472,7 @@ export class HallProbe {
  * shafts' slant (`uShift`, the shaft's sideways shift from roof to floor); a speck wanders on a
  * slow loop that takes four bars, and twinkles as it turns.
  */
-export function dustMotes(lights: RoofLight[], roofY: number, sun: THREE.Vector3, perLight = 400): THREE.Points {
+export function dustMotes(lights: RoofLight[], roofY: number, shift: { value: THREE.Vector2 }, strength: { value: number }, perLight = 400): THREE.Points {
   let s = 91;
   const r = () => {
     s = (s * 16807) % 2147483647;
@@ -500,15 +500,17 @@ export function dustMotes(lights: RoofLight[], roofY: number, sun: THREE.Vector3
   g.setAttribute('position', new THREE.BufferAttribute(base, 3));
   g.setAttribute('shaft', new THREE.BufferAttribute(shaft, 3));
   g.setAttribute('phase', new THREE.BufferAttribute(phase, 2));
-  const dir = sun.clone().normalize();
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uBar: { value: 0 },
-      uShift: { value: new THREE.Vector2(-dir.x / dir.y, -dir.z / dir.y).multiplyScalar(roofY) },
+      // How far the foot of a shaft lies from under its roof light: shared with the shafts, so it follows the sun.
+      uShift: shift,
       uSize: { value: new THREE.Vector3(RL_W, roofY, RL_D) },
       // Pixels per metre at one metre away (set from the screen by the scene).
       uScale: { value: 800 },
       uCol: { value: new THREE.Color(1.0, 0.95, 0.85) },
+      // The shafts' brightness (follows the sun's power): the specks only shine as much as the beam.
+      uStrength: strength,
       uReal: REAL,
     },
     vertexShader: /* glsl */ `
@@ -543,11 +545,12 @@ export function dustMotes(lights: RoofLight[], roofY: number, sun: THREE.Vector3
     fragmentShader: /* glsl */ `
       uniform vec3 uCol;
       uniform float uReal;
+      uniform float uStrength;
       varying float vA;
       void main() {
         vec2 d = gl_PointCoord - 0.5;
         float f = 1.0 - smoothstep(0.2, 0.5, length(d));
-        gl_FragColor = vec4(uCol * (1.4 * vA * f * uReal), 1.0);
+        gl_FragColor = vec4(uCol * (0.7 * vA * f * uReal * clamp(uStrength / 0.18, 0.0, 1.5)), 1.0);
       }`,
     transparent: true,
     depthWrite: false,
